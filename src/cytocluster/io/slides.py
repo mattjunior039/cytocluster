@@ -214,6 +214,7 @@ def slide_metadata(path: str) -> dict:
             objective_power=p.get("openslide.objective-power") or p.get("aperio.AppMag"),
             scan_date=p.get("aperio.Date"),
             scanner_id=p.get("aperio.ScanScope ID"),
+            scan_profile=p.get("aperio.Parmset") or "standard",   # e.g. "Faintly Stained" scan setting
             readable=True,
         )
         s.close()
@@ -245,7 +246,25 @@ def build_manifest(
     if with_metadata:
         meta = pd.DataFrame([slide_metadata(p) for p in df.path])
         df = pd.concat([df, meta], axis=1)
-        # Scan date is the only available batch proxy (scanner/protocol metadata is otherwise absent).
-        if "scan_date" in df:
-            df["scan_batch"] = df["scan_date"].fillna("unknown").astype(str)
+        # Batch = physical scanner x scan profile (Aperio Parmset, which tracks stain intensity); this cohort has
+        # 2 AT2 scanners and 3 profiles. Scan date alone is too fine-grained (a few slides per day).
+        if "scanner_id" in df:
+            df["scan_batch"] = (df["scanner_id"].fillna("unknown").astype(str) + "|"
+                                + df["scan_profile"].fillna("standard").astype(str))
+    return df
+
+
+def attach_slide_status(df: pd.DataFrame, status_csv: str | None) -> pd.DataFrame:
+    """Merge optional slide-level status (e.g. positive / negative / unknown) from a private CSV.
+
+    The CSV (``slide_name,status``) lives under ``secure/`` because slide names are accession-like identifiers.
+    Names are matched ignoring a trailing underscore (``123456_.svs`` <-> ``123456``).
+    """
+    df = df.copy()
+    df["slide_status"] = "unknown"
+    if not status_csv or not os.path.exists(status_csv) or df.empty:
+        return df
+    st = pd.read_csv(status_csv, dtype=str)
+    m = dict(zip(st.slide_name.str.strip().str.rstrip("_"), st.status.str.strip().str.lower()))
+    df["slide_status"] = df.slide_name.astype(str).str.rstrip("_").map(m).fillna("unknown")
     return df

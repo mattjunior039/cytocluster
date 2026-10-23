@@ -1,6 +1,14 @@
 # Questions for the cytopathologist
 
-These are short questions for the start of the project, before any review session. The answers set the taxonomy, the crop size and the acceptance thresholds.
+No pathologist is available at the start of the project. Questions 1, 2 (partly) and 4 (partly) were answered from file records; see `data_facts.md`. Ask the rest at the end-of-project review, together with the cluster review itself.
+
+| # | Status |
+|---|---|
+| 1 | **Answered**: conventional smears; Aperio AT2 ×2; one cohort (Honduras) |
+| 2 | **Partial**: 16 known-positive slides; the other 173 are unknown. Ask whether they are screening-negative. |
+| 3 | **Partial**: data suggest dysplasia ≈ HSIL and benign = NILM; "atypical" is unresolved |
+| 4 | **Partial**: model-detected, then human-curated into classes (inferred) |
+| 5–11 | Open; defaults in `configs/default.yaml` / `configs/taxonomy.yaml` are used until then |
 
 ## Material
 1. What is the preparation type of the 189 slides: ThinPrep, SurePath or conventional smear? Do they come from one site or scanner, or several?

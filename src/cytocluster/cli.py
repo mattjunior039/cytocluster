@@ -144,13 +144,14 @@ def info(config: str = ConfigOpt, overrides: list[str] = OverOpt):
 @app.command()
 def manifest(config: str = ConfigOpt, overrides: list[str] = OverOpt, metadata: bool = True):
     """Find slides, drop byte-identical duplicates, assign pseudonymous slide_uids, read header metadata."""
-    from cytocluster.io.slides import build_manifest
+    from cytocluster.io.slides import attach_slide_status, build_manifest
 
     cfg, out = _setup("manifest", config, overrides)
     key = Path(cfg.paths.pseudonym_key)
     key.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(key.parent, 0o700)
     df = build_manifest(list(cfg.paths.slide_dirs), list(cfg.paths.slide_exclude_globs), str(key), metadata)
+    df = attach_slide_status(df, cfg.paths.get("slide_status"))
     p = atomic_write_parquet(df, outputs_dir(cfg, "manifest") / "manifest.parquet")
     n_bad = int((~df.readable.astype(bool)).sum()) if "readable" in df else 0
     typer.echo(f"{len(df)} unique slides ({n_bad} unreadable) -> {p}")
@@ -559,6 +560,9 @@ def _review_cells(cfg) -> tuple[pd.DataFrame, np.ndarray]:
     pp = outputs_dir(cfg, "labels") / "proxy.parquet"
     if pp.exists():
         df = df.merge(pd.read_parquet(pp)[["cell_id", "label"]], on="cell_id", how="left")
+    man = _manifest(cfg)
+    if "slide_status" in man:
+        df["slide_status"] = df.slide_uid.map(dict(zip(man.slide_uid, man.slide_status))).fillna("unknown")
     assert (df.cell_id.values == cells.cell_id.values).all()
     return df, np.asarray(Z, dtype=np.float32)
 

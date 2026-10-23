@@ -10,5 +10,4 @@ dependencies:
   - faiss-cpu=1.8
   - python-igraph
   - leidenalg
-  - pip:
-      - -e ..[all,dev]
+# the package itself is installed by scripts/setup_env.sh (pip install -e .[all,dev])

@@ -23,6 +23,8 @@ def report_cards(cells: pd.DataFrame, level: str, stability: pd.DataFrame | None
     giqr = (cells[feats].quantile(0.75) - cells[feats].quantile(0.25)).replace(0, np.nan) if feats else None
     rows = []
     n_slides_total = n_slides_total or cells.slide_uid.nunique()
+    pos = cells.slide_status.eq("positive") if "slide_status" in cells else None
+    pos_base = float(pos.mean()) if pos is not None else 0.0
     for cid, g in cells.groupby(level):
         r = {
             "cluster": cid,
@@ -34,6 +36,11 @@ def report_cards(cells: pd.DataFrame, level: str, stability: pd.DataFrame | None
             "slide_entropy": slide_entropy(g.slide_uid),
             "top_slide_frac": float(g.slide_uid.value_counts(normalize=True).iloc[0]),
         }
+        if pos is not None and pos_base > 0:
+            # weak slide-level signal: abnormal phenotypes should be over-represented in known-positive slides
+            fp = float(pos.loc[g.index].mean())
+            r["frac_positive_slides"] = fp
+            r["positive_enrichment"] = fp / pos_base
         if "is_group" in g:
             r["frac_groups"] = float(g.is_group.mean())
         if "assign_conf" in g:

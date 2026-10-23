@@ -72,7 +72,7 @@ async function openCluster(id){
   const morph = Object.keys(d).filter(k => k.startsWith('med_')).map(k => `<tr><td>${esc(k.slice(4))}</td><td>${(+d[k]).toFixed(2)}</td><td class="mut">z ${(+d['z_'+k.slice(4)]).toFixed(1)}</td></tr>`).join('');
   const ex = k => (d.exemplars[k]||[]).map(c => img(c)).join('');
   $('#main').innerHTML = `
-    <h2>${esc(id)} <span class="mut" style="font-size:14px">${d.size.toLocaleString()} cells · ${d.n_slides} slides · slide entropy ${(+d.slide_entropy).toFixed(2)}${d.jaccard!=null?` · stability ${(+d.jaccard).toFixed(2)}`:''}</span></h2>
+    <h2>${esc(id)} <span class="mut" style="font-size:14px">${d.size.toLocaleString()} cells · ${d.n_slides} slides · slide entropy ${(+d.slide_entropy).toFixed(2)}${d.jaccard!=null?` · stability ${(+d.jaccard).toFixed(2)}`:''}${d.positive_enrichment!=null?` · ${(+d.positive_enrichment).toFixed(1)}× in known-positive slides`:''}</span></h2>
     <div class="mut">${esc(d.signature)}${sug?` &nbsp;|&nbsp; CONCH suggests: ${sug}`:''}${d.proxy_counts?` &nbsp;|&nbsp; proxy labels: ${esc(d.proxy_counts)}`:''}</div>
     <h3>Typical</h3><div class="grid">${ex('typical')}</div>
     <h3>Boundary (closest to other clusters)</h3><div class="grid">${ex('boundary')}</div>

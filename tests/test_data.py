@@ -167,3 +167,28 @@ def test_morph_separates_types(synthetic, cfg, tmp_path):
     f = features_for_index(CropReader(idx), idx, float(idx.crop_mpp.iloc[0])).merge(cells[["cell_id", "area_um2"]])
     big = f.area_um2 > f.area_um2.median()
     assert f.loc[~big, "nc_ratio"].median() > 2 * f.loc[big, "nc_ratio"].median()
+
+
+def test_slide_status(tmp_path):
+    from cytocluster.io.slides import attach_slide_status
+
+    man = pd.DataFrame({"slide_uid": ["S1", "S2", "S3"], "slide_name": ["123456_", "654321_", "1"]})
+    assert (attach_slide_status(man, None).slide_status == "unknown").all()
+    csv = tmp_path / "status.csv"
+    csv.write_text("slide_name,status\n123456,Positive\n1_,negative\n")
+    out = attach_slide_status(man, str(csv))
+    assert out.slide_status.tolist() == ["positive", "unknown", "negative"]
+
+
+def test_positive_enrichment():
+    from cytocluster.cluster.report import report_cards
+
+    cells = pd.DataFrame({
+        "slide_uid": ["a"] * 6 + ["b"] * 6,
+        "slide_status": ["positive"] * 6 + ["unknown"] * 6,
+        "l1": ["x"] * 5 + ["y"] + ["y"] * 6,
+    })
+    cards = report_cards(cells, "l1").set_index("cluster")
+    assert cards.loc["x", "frac_positive_slides"] == 1.0 and cards.loc["x", "positive_enrichment"] == 2.0
+    assert cards.loc["y", "positive_enrichment"] < 1
+    assert "positive_enrichment" not in report_cards(cells.drop(columns="slide_status"), "l1")

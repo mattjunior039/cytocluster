@@ -17,6 +17,7 @@ paths:
   slide_exclude_globs:
     - "*/mnt/*"               # physical duplicate copy of the 189 slides
   pseudonym_key: ${paths.project}/secure/slide_pseudonyms.csv   # slide_name <-> slide_uid (never commit)
+  slide_status: ${paths.project}/secure/slide_status.csv          # optional slide_name,status (positive/negative/unknown)
   geojson_dirs:
     - ${paths.root}/Pipeline_New/data/external_links/geojson_annots
   gt_mask_geojson_dirs:
@@ -76,7 +77,7 @@ morph:
 
 encoders:
   # Candidate encoders for the benchmark; see cytocluster/encoders/registry.py
-  benchmark: [cytofm, uni2h, virchow2, conch, phikon_v2, h_optimus_0, dinov2_l, resnet50]
+  benchmark: [cytofm, uni2h, virchow2, conch, phikon_v2, dinov2_l, resnet50]   # h_optimus_0: no licence yet
   default: cytofm
   pooling: [cls, mean, cls_mean, last4]
   tta: rot4                   # none | rot4 | rot4flip
@@ -127,7 +128,7 @@ ssl:
 
 batch:
   method: auto                # auto | none | center | harmony
-  key: scan_batch             # slide_uid | scan_batch
+  key: scan_batch             # slide_uid | scan_batch (= Aperio scanner x scan profile)
   pca_dim: 128
 
 cluster:

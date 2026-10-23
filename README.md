@@ -25,20 +25,20 @@ slides ─► QC ─► detect/segment ─► cell crops (96 µm, tar shards) �
 ## Quick start (Discovery HPC)
 ```bash
 cd /dartfs/rc/nosnapshots/V/VaickusL-nb/EDIT_Interns_2026/users/Matthew_Flowerhill/cytocluster
-bash scripts/setup_env.sh                       # once: conda env in ../envs/cytocluster
-huggingface-cli login                           # once: gated UNI2-h / Virchow2 / CONCH weights
+# once: HF token in ~/.cache/huggingface/token, then build the env as a batch job (see docs/HPC.md §0)
+mkdir -p logs && sbatch slurm/setup_env.sbatch
 export TAG=pilot
 bash slurm/submit_pipeline.sh prep  -o run.tag=$TAG -o slides.limit=10   # small pilot first
 bash slurm/submit_pipeline.sh deteval -o run.tag=$TAG                     # YOLO vs Cellpose vs ensemble
 bash slurm/submit_pipeline.sh bench -o run.tag=$TAG                       # pick the encoder
 bash slurm/submit_pipeline.sh cluster -o run.tag=$TAG -o embed.encoder=<winner>
 ```
-Each step can also run directly, e.g. `cytocluster detect -o run.tag=dev -o slides.limit=1 --max-tiles 20`. See `docs/HPC.md` for the full order, resources, SSL and review-app tunnelling.
+Each step can also run directly, e.g. `cytocluster detect -o run.tag=dev -o slides.limit=1 --max-tiles 20`. Cohort facts (prep, scanners, known-positive slides, label crosswalk) are in `docs/data_facts.md`. See `docs/HPC.md` for the full order, resources, SSL and review-app tunnelling.
 
 ## Review app
 ```bash
 cytocluster review-serve -o run.tag=$TAG            # on the cluster node; binds 127.0.0.1:8765 only
-ssh -L 8765:<node>:8765 <netid>@discovery8.dartmouth.edu   # on your laptop, then open http://localhost:8765
+ssh -N -L 8765:localhost:8765 -J <netid>@discovery8.dartmouth.edu <netid>@<node>   # laptop; then open http://localhost:8765
 ```
 For each cluster, propose a label from the exemplars. Then load a random batch and click the cells that do **not** fit. The app tells you whether to accept, sample more, or split. A *Rare* tab ranks outlier cells for individual labelling. Every action is written to an audit table in `review.sqlite`.
 

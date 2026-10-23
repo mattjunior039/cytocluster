@@ -3,14 +3,24 @@
 All paths are relative to `$ROOT=/dartfs/rc/nosnapshots/V/VaickusL-nb/EDIT_Interns_2026/users/Matthew_Flowerhill`. The same folder is mounted on the Mac at `/Volumes/VaickusL-nb/...`, and `cytocluster` detects whichever root exists. You can override it with `CYTOCLUSTER_ROOT`.
 
 ## 0. One-time setup
+The submit node is for `sbatch`/`squeue` only. The environment build runs as a batch job.
 ```bash
 ssh <netid>@discovery8.dartmouth.edu
-cd $ROOT/cytocluster
-bash scripts/setup_env.sh          # creates $ROOT/envs/cytocluster (py3.11, torch, faiss, leiden, openslide)
-huggingface-cli login              # token from an HF account that accepted the UNI2-h / Virchow2 / CONCH terms
-cytocluster info                   # checks paths and weights
+export ROOT=/dartfs/rc/nosnapshots/V/VaickusL-nb/EDIT_Interns_2026/users/Matthew_Flowerhill
+cd $ROOT/cytocluster && mkdir -p logs
+
+# 1. Hugging Face token -> your private home dir (never the shared project folder). Paste at the hidden prompt.
+mkdir -p ~/.cache/huggingface && chmod 700 ~/.cache/huggingface
+read -rs -p "HF token: " T && printf '%s' "$T" > ~/.cache/huggingface/token && unset T && chmod 600 ~/.cache/huggingface/token; echo
+
+# 2. Build the env + download UNI2-h / Virchow2 / CONCH weights (~30-60 min, CPU job)
+sbatch slurm/setup_env.sbatch
+squeue --me                                   # wait until it disappears
+tail -n 40 logs/setup_env_*.out               # expect "faiss ok", three "-> <path>" lines, "setup done"
 ```
-If the GPU partition or account differs, edit `GPU=` in `slurm/submit_pipeline.sh` or `export SBATCH_ACCOUNT=...`.
+- If no working conda is found, the setup job installs Miniforge to `$ROOT/miniforge3`. The existing `$ROOT/anaconda3` holds only `lib/` and is skipped.
+- If the GPU partition or account differs, edit `GPU=` in `slurm/submit_pipeline.sh` or `export SBATCH_ACCOUNT=...`.
+- To work interactively (debugging, the review app), use an interactive job, not the submit node: `srun --partition=gpuq --gres=gpu:1 --cpus-per-task=8 --mem=48G --time=4:00:00 --pty bash`, then `source slurm/common.sh`.
 
 ## 1. Order of work (recommended)
 | # | Command | Where | Purpose / decision it informs |
@@ -38,21 +48,21 @@ Every step writes `outputs/<tag>/_manifests/<step>_*.json`, which records the gi
 
 ## 3. Review app over an SSH tunnel
 ```bash
-srun -p standard --cpus-per-task=4 --mem=32G --time=8:00:00 --pty bash   # interactive node
+srun --cpus-per-task=4 --mem=32G --time=8:00:00 --pty bash   # interactive job (not the submit node)
 source slurm/common.sh && hostname && cytocluster review-serve -o run.tag=v1
-# on the laptop:
-ssh -N -L 8765:<that-hostname>:8765 <netid>@discovery8.dartmouth.edu
+# on the laptop (jump through the submit node to the compute node that runs your job):
+ssh -N -L 8765:localhost:8765 -J <netid>@discovery8.dartmouth.edu <netid>@<that-hostname>
 open http://localhost:8765
 ```
-The app binds to 127.0.0.1 only. Enter reviewer initials in the top-left box. Decisions are stored in `outputs/<tag>/review/review.sqlite`. Export them from `/api/export`.
+The app binds to 127.0.0.1 on the compute node only, so the tunnel must end *on* that node (`-J`). This works while you have a job running there. Enter reviewer initials in the top-left box. Decisions are stored in `outputs/<tag>/review/review.sqlite`. Export them from `/api/export`.
 
-## 4. Smoke test (about 10 min, 1 slide)
+## 4. Smoke test (1 slide, ~30 min on one GPU)
 ```bash
-T="-o run.tag=smoke -o slides.limit=1"
-cytocluster manifest $T && cytocluster qc $T && cytocluster detect $T --max-tiles 10 && cytocluster crops $T && cytocluster morph $T
-cytocluster embed $T && cytocluster batch $T -o batch.method=none && cytocluster cluster $T -o cluster.bootstrap=2
-cytocluster rare $T && cytocluster review-build $T
+cd $ROOT/cytocluster && source slurm/common.sh      # light: only activates the env
+sbatch --partition=gpuq --gres=gpu:1 --cpus-per-task=8 --mem=48G --time=4:00:00 \
+       --job-name=cc_smoke --output=logs/%x_%j.out --wrap "bash scripts/smoke.sh"
 ```
+`scripts/smoke.sh` runs every stage on one slide with tag `smoke`. Check `logs/cc_smoke_<jobid>.out`; it ends with a `cytocluster info` listing.
 
 ## 5. Troubleshooting
 - **Segfault in kNN/k-means.** torch and faiss can load clashing OpenMP runtimes. `export CYTOCLUSTER_FAISS=0` falls back to scikit-learn, which is slower but identical in function. faiss is disabled by default on macOS; enable it with `CYTOCLUSTER_FAISS=1`.
