@@ -215,3 +215,19 @@ def test_lof_from_graph_matches_sklearn():
     ours = lof_from_graph(idx, np.clip(1.0 - sim.astype(np.float64), 0, None))
     ref = -LocalOutlierFactor(n_neighbors=k, metric="cosine").fit(Z).negative_outlier_factor_
     assert np.corrcoef(ours, ref)[0, 1] > 0.999 and np.allclose(ours, ref, rtol=1e-3)
+
+
+def test_name_clusters_debias():
+    from cytocluster.naming.zeroshot import name_clusters
+
+    rng = np.random.default_rng(0)
+    T = np.eye(3, 8)
+    T[2] += 0.5  # class "c" is close to every image (prior bias)
+    T /= np.linalg.norm(T, axis=1, keepdims=True)
+    cl = np.repeat([0, 1], 50)
+    E = np.r_[np.tile(T[0], (50, 1)), np.tile(T[1], (50, 1))] * 0.3 + 0.5 * T[2] + rng.normal(0, 0.01, (100, 8))
+    E /= np.linalg.norm(E, axis=1, keepdims=True)
+    raw = name_clusters(E, cl, ["a", "b", "c"], T, debias=False)
+    assert (raw.name1 == "c").all()
+    deb = name_clusters(E, cl, ["a", "b", "c"], T)
+    assert deb.name1.tolist() == ["a", "b"] and (deb.raw_name1 == "c").all()

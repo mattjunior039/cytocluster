@@ -42,16 +42,27 @@ def image_embeddings(clip_model, x: torch.Tensor, device: str) -> torch.Tensor:
 
 
 def name_clusters(img_emb: np.ndarray, clusters: np.ndarray, class_names: list[str], text_emb: np.ndarray,
-                  logit_scale: float = 100.0, top: int = 3) -> pd.DataFrame:
-    """Average per-cell softmax over classes within each cluster (more robust than centroid matching)."""
-    logits = logit_scale * img_emb @ text_emb.T
-    logits -= logits.max(1, keepdims=True)
-    P = np.exp(logits)
-    P /= P.sum(1, keepdims=True)
+                  logit_scale: float = 100.0, top: int = 3, debias: bool = True) -> pd.DataFrame:
+    """Average per-cell softmax over classes within each cluster (more robust than centroid matching).
+
+    Out of domain, one prompt can out-score all others on every cell (CLIP prior bias). With ``debias`` each
+    class similarity is z-scored over the sampled cells, so names mean "most unusually similar to this cluster
+    relative to the dataset". The raw (biased) top-1 is kept as ``raw_name1``/``raw_p1``."""
+
+    def _softmax(L):
+        L = L - L.max(1, keepdims=True)
+        P = np.exp(L)
+        return P / P.sum(1, keepdims=True)
+
+    S = img_emb @ text_emb.T
+    P_raw = _softmax(logit_scale * S)
+    P = _softmax((S - S.mean(0)) / (S.std(0) + 1e-6)) if debias else P_raw
     rows = []
     for c in np.unique(clusters):
-        p = P[clusters == c].mean(0)
+        m = clusters == c
+        p, pr = P[m].mean(0), P_raw[m].mean(0)
         o = np.argsort(-p)[:top]
         rows.append({"cluster": c, **{f"name{i + 1}": class_names[j] for i, j in enumerate(o)},
-                     **{f"p{i + 1}": float(p[j]) for i, j in enumerate(o)}})
+                     **{f"p{i + 1}": float(p[j]) for i, j in enumerate(o)},
+                     "raw_name1": class_names[int(pr.argmax())], "raw_p1": float(pr.max())})
     return pd.DataFrame(rows)
