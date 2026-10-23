@@ -23,11 +23,13 @@ def _pct(x: np.ndarray) -> np.ndarray:
     return rankdata(x) / len(x)
 
 
-def knn_dist_score(Z: np.ndarray, k: int) -> np.ndarray:
-    from cytocluster.cluster.graph import knn
-
-    _, sim = knn(Z, min(k, len(Z) - 1))
-    return 1 - sim.mean(1)
+def lof_from_graph(idx: np.ndarray, dist: np.ndarray) -> np.ndarray:
+    """Local Outlier Factor (Breunig 2000) from a precomputed kNN graph (rows sorted by distance).
+    Equals sklearn's LocalOutlierFactor on the same graph, without its brute-force O(n^2) neighbour search."""
+    kdist = dist[:, -1]
+    reach = np.maximum(dist, kdist[idx])
+    lrd = 1.0 / (reach.mean(1) + 1e-10)
+    return lrd[idx].mean(1) / lrd
 
 
 def morph_score(m: pd.DataFrame) -> np.ndarray:
@@ -45,19 +47,20 @@ def morph_score(m: pd.DataFrame) -> np.ndarray:
 
 
 def score_block(Z: np.ndarray, morph: pd.DataFrame | None, methods: list[str], k: int, seed: int = 0) -> dict:
-    out = {}
-    if "knn_dist" in methods:
-        out["knn_dist"] = knn_dist_score(Z, k)
-    if "lof" in methods and len(Z) > k + 1:
-        from sklearn.neighbors import LocalOutlierFactor
+    from cytocluster.cluster.graph import knn
 
-        lof = LocalOutlierFactor(n_neighbors=min(k, len(Z) - 1), metric="cosine")
-        lof.fit(Z)
-        out["lof"] = -lof.negative_outlier_factor_
+    out = {}
+    if ("knn_dist" in methods or "lof" in methods) and len(Z) > 1:
+        idx, sim = knn(Z, min(k, len(Z) - 1))  # one (faiss) graph serves both scores
+        dist = np.clip(1.0 - sim.astype(np.float64), 0.0, None)
+        if "knn_dist" in methods:
+            out["knn_dist"] = dist.mean(1)
+        if "lof" in methods and len(Z) > k + 1:
+            out["lof"] = lof_from_graph(idx, dist)
     if "iforest" in methods:
         from sklearn.ensemble import IsolationForest
 
-        out["iforest"] = -IsolationForest(n_estimators=200, random_state=seed).fit(Z).score_samples(Z)
+        out["iforest"] = -IsolationForest(n_estimators=200, random_state=seed, n_jobs=-1).fit(Z).score_samples(Z)
     if "morph" in methods and morph is not None:
         out["morph"] = morph_score(morph)
     return out

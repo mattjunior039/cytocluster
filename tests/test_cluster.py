@@ -200,3 +200,18 @@ def test_fit_l2_selection(monkeypatch):
     assert stab[0]["resolution"] == 1.0 and stab[0]["stable"]  # finest resolution meeting the target
     lab, stab, _ = H._fit_l2(Z, "C00", *args, target=0.75, seed=0, floor=0.7)
     assert set(lab) == {"C00.00"}
+
+
+def test_lof_from_graph_matches_sklearn():
+    from sklearn.neighbors import LocalOutlierFactor
+
+    from cytocluster.cluster.graph import knn
+    from cytocluster.rare.score import lof_from_graph
+
+    rng = np.random.default_rng(0)
+    Z = np.r_[rng.standard_normal((400, 16)), rng.standard_normal((5, 16)) * 4 + 3].astype(np.float32)
+    k = 20
+    idx, sim = knn(Z, k)
+    ours = lof_from_graph(idx, np.clip(1.0 - sim.astype(np.float64), 0, None))
+    ref = -LocalOutlierFactor(n_neighbors=k, metric="cosine").fit(Z).negative_outlier_factor_
+    assert np.corrcoef(ours, ref)[0, 1] > 0.999 and np.allclose(ours, ref, rtol=1e-3)
