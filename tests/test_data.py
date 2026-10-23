@@ -125,6 +125,23 @@ def test_detect_slide_and_eval(synthetic, cfg):
     assert res["recall@0.5"] > 0.85 and res["centroid_recall"] > 0.9
 
 
+def test_max_tiles_samples_whole_slide(synthetic, cfg):
+    from conftest import ThresholdBackend
+
+    from cytocluster.detect.run import detect_slide, detection_tiles
+
+    slide, _ = synthetic
+    d = cfg.detect
+    tiles = detection_tiles(slide, None, cfg.qc.thumb_mpp, d.tile_px, d.overlap_px, d.target_mpp)
+    n = max(1, len(tiles) // 3)
+    if n == len(tiles):
+        pytest.skip("synthetic slide too small")
+    cells = detect_slide(slide, "Stest0001", [ThresholdBackend()], cfg, max_tiles=n)
+    raster_limit = tiles.iloc[:n].y0.max() + d.tile_px * d.target_mpp / slide.mpp
+    # a random sample must reach beyond the first raster rows
+    assert len(cells) and cells.cy.max() > raster_limit
+
+
 # ------------------------------------------------------------------ crops + morph
 def test_crop_store_roundtrip(synthetic, cfg, tmp_path):
     from conftest import ThresholdBackend

@@ -178,7 +178,7 @@ def qc(config: str = ConfigOpt, overrides: list[str] = OverOpt, force: bool = Fo
 
 @app.command()
 def detect(config: str = ConfigOpt, overrides: list[str] = OverOpt, force: bool = ForceOpt,
-           max_tiles: int = typer.Option(None, help="dev: only the first N tiles per slide")):
+           max_tiles: int = typer.Option(None, help="dev: random sample of N foreground tiles per slide")):
     """Cell detection/segmentation (backend from detect.backend) -> polygons in level-0 pixels."""
     from cytocluster.detect.backends import build_backends
     from cytocluster.detect.run import detect_slide

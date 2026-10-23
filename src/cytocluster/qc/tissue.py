@@ -6,6 +6,9 @@ background, so the foreground test combines saturation and darkness with a fixed
 
 from __future__ import annotations
 
+import os
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import pandas as pd
 from scipy import ndimage as ndi
@@ -53,12 +56,19 @@ def tile_grid(slide: SlideBase, tile_um: float, thumb_mpp: float, min_fg: float)
     return pd.DataFrame(rows), fg
 
 
-def focus_scores(slide: SlideBase, tiles: pd.DataFrame, tile_um: float, preview_mpp: float = 1.0) -> np.ndarray:
-    out = np.zeros(len(tiles), dtype=np.float32)
-    for i, r in enumerate(tiles.itertuples()):
-        img = slide.read_region_mpp(r.x0, r.y0, tile_um, tile_um, preview_mpp)
-        out[i] = laplacian_var(img.mean(-1))
-    return out
+def focus_scores(slide: SlideBase, tiles: pd.DataFrame, tile_um: float, preview_mpp: float = 1.0,
+                 workers: int | None = None) -> np.ndarray:
+    # tile reads dominate (I/O + JPEG decode, both release the GIL), so threads give a near-linear speed-up
+    workers = workers or int(os.environ.get("SLURM_CPUS_PER_TASK", os.cpu_count() or 1))
+
+    def one(xy):
+        return laplacian_var(slide.read_region_mpp(xy[0], xy[1], tile_um, tile_um, preview_mpp).mean(-1))
+
+    xy = list(zip(tiles.x0, tiles.y0))
+    if workers <= 1:
+        return np.array([one(p) for p in xy], dtype=np.float32)
+    with ThreadPoolExecutor(workers) as ex:
+        return np.fromiter(ex.map(one, xy, chunksize=64), dtype=np.float32, count=len(xy))
 
 
 def run_slide_qc(slide: SlideBase, cfg) -> tuple[pd.DataFrame, dict]:

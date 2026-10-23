@@ -41,8 +41,9 @@ def detect_slide(slide: SlideBase, slide_uid: str, backends: list, cfg, fg: np.n
     if tiles is None:
         tiles = detection_tiles(slide, fg, cfg.qc.thumb_mpp, d.tile_px, d.overlap_px, d.target_mpp,
                                 float(d.get("min_tile_fg", 0.0)))
-    if max_tiles:
-        tiles = tiles.iloc[:max_tiles]
+    if max_tiles and len(tiles) > max_tiles:
+        # random spread over the slide; the first N in raster order would all sit on the (mostly empty) top edge
+        tiles = tiles.sample(n=max_tiles, random_state=0).sort_values(["y0", "x0"]).reset_index(drop=True)
     f = d.target_mpp / slide.mpp
     tile_um = d.tile_px * d.target_mpp
     W0, H0 = slide.dimensions
