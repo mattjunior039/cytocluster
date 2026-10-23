@@ -14,6 +14,8 @@ FEATURES = [
     "cell_area_um2", "cell_perimeter_um", "cell_circularity", "cell_solidity", "cell_eccentricity",
     "nuc_area_um2", "nuc_eccentricity", "nuc_solidity", "nc_ratio", "nuc_hema_mean", "nuc_texture_std",
     "cyto_hema_mean", "cyto_eosin_mean", "cyto_r_over_b", "cell_od_mean", "nuc_count",
+    # image-quality cues: blur, empty-glass false positives, thick/overlapping background
+    "focus_lapvar", "edge_contrast", "bg_od",
 ]
 
 
@@ -69,6 +71,7 @@ def cell_features(img: np.ndarray, mask: np.ndarray | None, mpp: float) -> dict:
         "cell_od_mean": float(od[m].mean()),
         "nuc_count": len(nprops),
     }
+    out.update(_quality(img, m, od))
     if nprops:
         q = max(nprops, key=lambda r: r.area)
         nmask = nlab == q.label
@@ -97,6 +100,20 @@ def cell_features(img: np.ndarray, mask: np.ndarray | None, mpp: float) -> dict:
     return out
 
 
+def _quality(img: np.ndarray, m: np.ndarray, od: np.ndarray) -> dict:
+    gray = img.astype(np.float32).mean(-1) / 255.0
+    lap = ndi.laplace(ndi.gaussian_filter(gray, 0.7))
+    dist = ndi.distance_transform_cdt(~m, metric="chessboard")
+    near = dist <= 4
+    ring = (dist > 4) & (dist <= 16)
+    bg = float(np.median(od[ring])) if ring.any() else np.nan
+    return {
+        "focus_lapvar": float(lap[near].var() * 1e4),
+        "edge_contrast": float(od[m].mean() - bg) if ring.any() else np.nan,
+        "bg_od": bg,
+    }
+
+
 def features_for_index(reader, index: pd.DataFrame, crop_mpp: float) -> pd.DataFrame:
     rows = []
     for r in index.itertuples():
@@ -105,4 +122,31 @@ def features_for_index(reader, index: pd.DataFrame, crop_mpp: float) -> pd.DataF
         f = cell_features(img, mask, crop_mpp)
         f["cell_id"] = r.cell_id
         rows.append(f)
-    return pd.DataFrame(rows)[["cell_id", *FEATURES]]
+    return pd.DataFrame(rows, columns=["cell_id", *FEATURES])
+
+
+def _shard_features(args) -> pd.DataFrame:
+    from cytocluster.store.crops import CropReader
+
+    index, crop_mpp = args
+    rd = CropReader(index)
+    try:
+        return features_for_index(rd, index, crop_mpp).set_axis(index.index)
+    finally:
+        rd.close()
+
+
+def features_parallel(index: pd.DataFrame, crop_mpp: float, workers: int | None = None) -> pd.DataFrame:
+    """Per-shard process pool (``SLURM_CPUS_PER_TASK`` workers by default); keeps the index row order."""
+    import os
+    from concurrent.futures import ProcessPoolExecutor
+
+    workers = workers or int(os.environ.get("SLURM_CPUS_PER_TASK", os.cpu_count() or 1))
+    index = index.reset_index(drop=True)
+    parts = [g for _, g in index.groupby("shard", sort=False)] if "shard" in index else [index]
+    if workers <= 1 or len(parts) <= 1:
+        out = [_shard_features((g, crop_mpp)) for g in parts]
+    else:
+        with ProcessPoolExecutor(min(workers, len(parts))) as ex:
+            out = list(ex.map(_shard_features, [(g, crop_mpp) for g in parts]))
+    return pd.concat(out).sort_index().reset_index(drop=True)

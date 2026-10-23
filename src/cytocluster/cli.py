@@ -287,8 +287,7 @@ def crops(config: str = ConfigOpt, overrides: list[str] = OverOpt, force: bool =
 @app.command()
 def morph(config: str = ConfigOpt, overrides: list[str] = OverOpt, force: bool = ForceOpt):
     """Interpretable morphometrics per cell (areas, N/C ratio, hyperchromasia, texture...)."""
-    from cytocluster.morph.features import features_for_index
-    from cytocluster.store.crops import CropReader
+    from cytocluster.morph.features import features_parallel
 
     cfg, _ = _setup("morph", config, overrides)
     d = outputs_dir(cfg, "morph")
@@ -296,8 +295,9 @@ def morph(config: str = ConfigOpt, overrides: list[str] = OverOpt, force: bool =
         if _done(d / f"{r.slide_uid}.parquet", force):
             continue
         idx = pd.read_parquet(outputs_dir(cfg, "crops") / f"{r.slide_uid}.index.parquet")
-        f = features_for_index(CropReader(idx), idx, float(idx.crop_mpp.iloc[0]))
+        f = features_parallel(idx, float(idx.crop_mpp.iloc[0]))
         atomic_write_parquet(f, d / f"{r.slide_uid}.parquet")
+        typer.echo(f"{r.slide_uid}: {len(f)} cells")
 
 
 @app.command()

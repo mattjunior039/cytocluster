@@ -337,3 +337,45 @@ def test_cap_small_cells():
     assert len(out) == 30 and (~out.is_small).sum() == 20
     assert out.cell_id.tolist() == cap_small_cells(cells, 10, seed="a").cell_id.tolist()
     assert len(cap_small_cells(cells, None)) == 100
+
+
+def test_quality_features():
+    """Blur lowers focus_lapvar; a faint 'cell' on empty glass has low edge_contrast."""
+    from scipy import ndimage as ndi
+
+    from cytocluster.morph.features import cell_features
+
+    rng = np.random.default_rng(0)
+    h = 160
+    yy, xx = np.mgrid[:h, :h]
+    mask = ((yy - 80) ** 2 + (xx - 80) ** 2 <= 40 ** 2).astype(np.uint8)
+    nuc = (yy - 80) ** 2 + (xx - 80) ** 2 <= 10 ** 2
+    img = np.full((h, h, 3), 235, np.float32)
+    img[mask > 0] = (200, 150, 170)
+    img[nuc] = (70, 50, 120)
+    img += rng.normal(0, 6, img.shape)
+    sharp = np.clip(img, 0, 255).astype(np.uint8)
+    blur = np.clip(ndi.gaussian_filter(img, (3, 3, 0)), 0, 255).astype(np.uint8)
+    faint = np.clip(np.full((h, h, 3), 235, np.float32) + rng.normal(0, 6, img.shape), 0, 255).astype(np.uint8)
+    fs, fb, ff = (cell_features(x, mask, 0.29) for x in (sharp, blur, faint))
+    assert fs["focus_lapvar"] > 3 * fb["focus_lapvar"]
+    assert fs["edge_contrast"] > 0.3 and abs(ff["edge_contrast"]) < 0.05
+    assert fs["bg_od"] < 0.3
+
+
+def test_features_parallel_matches_serial(synthetic, cfg, tmp_path):
+    from conftest import ThresholdBackend
+
+    from cytocluster.detect.run import detect_slide
+    from cytocluster.morph.features import features_for_index, features_parallel
+    from cytocluster.store.crops import CropReader, write_slide_crops
+
+    slide, _ = synthetic
+    cfg.crops.shard_size = 8
+    cells = detect_slide(slide, "Stest0001", [ThresholdBackend()], cfg)
+    idx = write_slide_crops(slide, cells, tmp_path / "c", cfg, prefix="S").sample(frac=1.0, random_state=1)
+    mpp = float(idx.crop_mpp.iloc[0])
+    a = features_for_index(CropReader(idx), idx, mpp)
+    b = features_parallel(idx, mpp, workers=2)
+    assert idx.shard.nunique() > 1 and b.cell_id.tolist() == idx.cell_id.tolist()
+    pd.testing.assert_frame_equal(a.reset_index(drop=True), b, check_dtype=False)
