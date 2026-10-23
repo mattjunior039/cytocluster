@@ -175,3 +175,28 @@ def test_paired_bacc_drop_ci():
     assert lo > 0.25 and lo <= d <= hi
     d, lo, hi = paired_bacc_drop(y, good, good)
     assert d == lo == hi == 0
+
+
+def test_fit_l2_selection(monkeypatch):
+    import cytocluster.cluster.hier as H
+
+    Z = np.random.default_rng(0).standard_normal((300, 8)).astype(np.float32)
+    # 3 sub-clusters of unequal size whose raw ids are NOT size-ordered (largest has raw id 2)
+    raw = np.r_[np.zeros(30, int), np.ones(70, int), np.full(200, 2)]
+    monkeypatch.setattr(H, "knn", lambda X, k: (None, None))
+    monkeypatch.setattr(H, "leiden", lambda idx, sim, res, seed, it: raw)
+    monkeypatch.setattr(H, "merge_small", lambda Z, lab, m: lab)
+    aris = {0.1: 0.55, 0.5: 0.62, 1.0: 0.63}
+    monkeypatch.setattr(H, "bootstrap_stability",
+                        lambda Zm, lab, *a, **k: (aris[a[1]], {0: 0.1, 1: 0.2, 2: 0.9}))
+    args = (list(aris), 5, 1, 3, 0.8)
+    lab, stab, sweep = H._fit_l2(Z, "C00", *args, target=0.75, seed=0, floor=None)
+    assert set(lab) == {"C00.00"} and not stab[0]["stable"] and len(sweep) == 3
+    lab, stab, _ = H._fit_l2(Z, "C00", *args, target=0.75, seed=0, floor=0.5)
+    assert stab[0]["resolution"] == 0.5 and not stab[0]["stable"]  # coarsest within 0.02 of the best ARI
+    jac = {r["cluster"]: r["jaccard"] for r in stab}
+    assert jac == {"C00.00": 0.9, "C00.01": 0.2, "C00.02": 0.1}  # Jaccard follows the size relabelling
+    lab, stab, _ = H._fit_l2(Z, "C00", *args, target=0.6, seed=0, floor=0.5)
+    assert stab[0]["resolution"] == 1.0 and stab[0]["stable"]  # finest resolution meeting the target
+    lab, stab, _ = H._fit_l2(Z, "C00", *args, target=0.75, seed=0, floor=0.7)
+    assert set(lab) == {"C00.00"}

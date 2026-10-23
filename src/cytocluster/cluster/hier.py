@@ -113,10 +113,15 @@ def merge_small(Z: np.ndarray, lab: np.ndarray, min_size: int) -> np.ndarray:
 
 
 def _fit_l2(Zm: np.ndarray, name: str, resolutions, knn_k: int, min_size: int, B: int, frac: float,
-            target: float, seed: int, leiden_iter: int = 2) -> tuple[list, list, list]:
+            target: float, seed: int, leiden_iter: int = 2, floor: float | None = None,
+            tol: float = 0.02) -> tuple[list, list, list]:
     """L2 resolution sweep inside one L1 cluster -> (labels, stability rows, sweep rows).
+
+    The finest resolution with bootstrap ARI >= ``target`` is kept (``stable=True``). Morphology is often a
+    continuum, so if none reaches the target but the best ARI is >= ``floor`` the coarsest resolution within
+    ``tol`` of the best ARI is kept as a review split (``stable=False``); otherwise the cluster is not split.
     The kNN graphs (full + bootstrap subsamples) are built once and reused for every resolution."""
-    best, sweep_rows = None, []
+    cands, sweep_rows = [], []
     g0, boot = knn(Zm, knn_k), None
     for res in resolutions:
         lab = merge_small(Zm, leiden(*g0, res, seed, leiden_iter), min_size)
@@ -129,14 +134,22 @@ def _fit_l2(Zm: np.ndarray, name: str, resolutions, knn_k: int, min_size: int, B
         ari, jac = bootstrap_stability(Zm, lab, "leiden", res, knn_k, B, frac, seed, leiden_iter=leiden_iter,
                                        graphs=boot)
         sweep_rows.append({"l1": name, "res": res, "k": k, "ari": ari})
-        if ari >= target:
-            best = (res, relabel_by_size(lab), ari, jac)
+        cands.append((res, lab, ari, jac))
+    stable = [c for c in cands if c[2] >= target]
+    best = stable[-1] if stable else None
+    if best is None and cands and floor is not None:
+        top = max(c[2] for c in cands)
+        if top >= floor:
+            best = next(c for c in cands if c[2] >= top - tol)
     if best is None:
         return [f"{name}.00"] * len(Zm), [{"level": 2, "cluster": f"{name}.00", "jaccard": np.nan,
-                                            "level_ari": np.nan, "size": len(Zm)}], sweep_rows
-    res, lab, ari, jac = best
+                                            "level_ari": np.nan, "size": len(Zm), "stable": False}], sweep_rows
+    res, raw, ari, raw_jac = best
+    lab = relabel_by_size(raw)
+    # Jaccard is keyed by the pre-relabel ids
+    jac = {x: raw_jac.get(raw[np.argmax(lab == x)], np.nan) for x in np.unique(lab)}
     stab = [{"level": 2, "cluster": f"{name}.{x:02d}", "jaccard": jac.get(x, np.nan), "level_ari": ari,
-             "size": int((lab == x).sum()), "resolution": res} for x in np.unique(lab)]
+             "size": int((lab == x).sum()), "resolution": res, "stable": bool(stable)} for x in np.unique(lab)]
     return [f"{name}.{x:02d}" for x in lab], stab, sweep_rows
 
 
@@ -167,7 +180,7 @@ def fit_hierarchy(Z: np.ndarray, cfg, n_jobs: int | None = None) -> tuple[pd.Dat
             todo.append((a, m))
     todo.sort(key=lambda t: -len(t[1]))  # largest first for better load balance
     args = (list(c.l2_resolutions), c.knn, c.min_cluster_size, max(3, c.bootstrap // 2), c.bootstrap_frac,
-            c.stability_target, seed, it)
+            c.stability_target, seed, it, c.get("stability_floor"))
     outs = _run_parallel(_fit_l2, [(Z[m], f"C{a:02d}", *args) for a, m in todo], n_jobs)
     sweep_rows = []
     for (a, m), (lab, st, sw) in sorted(zip(todo, outs), key=lambda t: t[0][0]):
