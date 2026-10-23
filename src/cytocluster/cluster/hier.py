@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 from joblib import Parallel, delayed
 from sklearn.metrics import adjusted_rand_score
+from threadpoolctl import threadpool_limits
 
 from cytocluster.cluster.graph import ingest, kmeans, knn, leiden, relabel_by_size
 
@@ -46,6 +47,20 @@ def _cluster_sub(Z: np.ndarray, sub: np.ndarray, method: str, param: float, knn_
     return cluster_once(Z[sub], method, param, knn_k, seed, leiden_iter)
 
 
+def _capped(fn, threads: int, *args):
+    """Run ``fn`` with BLAS/OpenMP (incl. faiss) capped at ``threads`` threads. Without the cap every worker
+    process spawns one thread per CPU and parallel faiss searches oversubscribe the allocation badly."""
+    with threadpool_limits(limits=max(1, threads)):
+        return fn(*args)
+
+
+def _run_parallel(fn, arglists: list[tuple], n_jobs: int) -> list:
+    if n_jobs <= 1 or len(arglists) <= 1:
+        return [fn(*a) for a in arglists]
+    w = min(n_jobs, len(arglists))
+    return Parallel(n_jobs=w)(delayed(_capped)(fn, n_jobs // w, *a) for a in arglists)
+
+
 def n_jobs_default() -> int:
     return max(1, int(os.environ.get("SLURM_CPUS_PER_TASK") or os.cpu_count() or 1))
 
@@ -65,9 +80,8 @@ def bootstrap_stability(Z: np.ndarray, ref: np.ndarray, method: str, param: floa
     if graphs is not None:
         labs = [leiden(idx, sim, param, seed + 1000 + b, leiden_iter) for b, (idx, sim) in enumerate(graphs)]
     else:
-        jobs = [delayed(_cluster_sub)(Z, sub, method, param, knn_k, seed + 1000 + b, leiden_iter)
-                for b, sub in enumerate(subs)]
-        labs = Parallel(n_jobs=min(n_jobs, B))(jobs) if n_jobs > 1 and B > 1 else [f(*a, **k) for f, a, k in jobs]
+        labs = _run_parallel(_cluster_sub, [(Z, sub, method, param, knn_k, seed + 1000 + b, leiden_iter)
+                                            for b, sub in enumerate(subs)], n_jobs)
     aris = []
     jac = {c: [] for c in np.unique(ref)}
     for sub, lab in zip(subs, labs):
@@ -154,8 +168,7 @@ def fit_hierarchy(Z: np.ndarray, cfg, n_jobs: int | None = None) -> tuple[pd.Dat
     todo.sort(key=lambda t: -len(t[1]))  # largest first for better load balance
     args = (list(c.l2_resolutions), c.knn, c.min_cluster_size, max(3, c.bootstrap // 2), c.bootstrap_frac,
             c.stability_target, seed, it)
-    jobs = [delayed(_fit_l2)(Z[m], f"C{a:02d}", *args) for a, m in todo]
-    outs = Parallel(n_jobs=n_jobs)(jobs) if n_jobs > 1 and len(jobs) > 1 else [f(*a, **k) for f, a, k in jobs]
+    outs = _run_parallel(_fit_l2, [(Z[m], f"C{a:02d}", *args) for a, m in todo], n_jobs)
     sweep_rows = []
     for (a, m), (lab, st, sw) in sorted(zip(todo, outs), key=lambda t: t[0][0]):
         l2[m] = lab
