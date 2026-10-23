@@ -287,3 +287,43 @@ def test_evaluate_slide_box_gt():
     r = evaluate_slide(pred, gt, iou_thrs=(0.7,))
     assert r["box_iou"] and r["recall@0.7"] == 1.0
     assert evaluate_slide(pred, gt, iou_thrs=(0.7,), box_mode="poly")["recall@0.7"] == 0.0
+
+
+def test_sample_public_keeps_columns():
+    from cytocluster.eval.bench import sample_public
+
+    df = pd.DataFrame({"source": ["a"] * 5 + ["b"] * 3, "label_raw": list("xxyyy") + list("zzz"), "path": range(8)})
+    s = sample_public(df, 2, ["a", "b"])
+    assert {"source", "label_raw", "path"} <= set(s.columns)
+    assert s.groupby(["source", "label_raw"]).size().to_dict() == {("a", "x"): 2, ("a", "y"): 2, ("b", "z"): 2}
+
+
+def test_run_bench_end_to_end(tmp_path, monkeypatch):
+    import torch
+    from PIL import Image
+
+    import cytocluster.eval.bench as B
+    from cytocluster.config import load_config
+    from cytocluster.encoders.registry import REGISTRY, GlobalOnly
+
+    rng = np.random.default_rng(0)
+    rows = []
+    for c, col in enumerate([(200, 50, 50), (50, 200, 50), (50, 50, 200)]):
+        for i in range(30):
+            a = np.clip(np.array(col) + rng.normal(0, 20, (64, 64, 3)), 0, 255).astype(np.uint8)
+            p = tmp_path / f"{c}_{i}.png"
+            Image.fromarray(a).save(p)
+            rows.append({"path": str(p), "label": f"c{c}", "group": f"g{i % 5}"})
+    sets = {"toy": pd.DataFrame(rows)}
+
+    class Tiny(torch.nn.Module):
+        def forward(self, x):
+            return x.mean((2, 3))
+
+    monkeypatch.setattr(B, "build_encoder", lambda name, cfg=None: (GlobalOnly(Tiny()), REGISTRY["resnet50"]))
+    cfg = load_config(None, ["run.num_workers=0", "encoders.tta=none", "embed.fp16=false", "embed.batch_size=16",
+                             "bench.knn_k=[5,20]", "bench.cluster_k=[3,16]"])
+    res = B.run_bench(cfg, sets, ["tiny"], "cpu", str(tmp_path / "out"))
+    assert {"knn20_bacc", "lin_bacc", "k16_nmi"} <= set(res.columns)
+    rank = pd.read_csv(tmp_path / "out" / "bench_ranking.csv")
+    assert len(rank) and rank.score.iloc[0] > 0.8

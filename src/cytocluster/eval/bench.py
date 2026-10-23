@@ -23,9 +23,9 @@ log = logging.getLogger(__name__)
 
 
 def sample_public(df: pd.DataFrame, per_class: int, sources: list[str], seed: int = 0) -> pd.DataFrame:
-    df = df[df.source.isin(sources)]
-    return (df.groupby(["source", "label_raw"], group_keys=False)
-              .apply(lambda g: g.sample(min(len(g), per_class), random_state=seed)).reset_index(drop=True))
+    # shuffle + head: pandas 3 ``groupby.apply`` drops the grouping columns
+    df = df[df.source.isin(sources)].sample(frac=1.0, random_state=seed)
+    return df.groupby(["source", "label_raw"]).head(per_class).reset_index(drop=True)
 
 
 def build_label_crops(labels: pd.DataFrame, manifest: pd.DataFrame, out_dir: str, cfg) -> pd.DataFrame:
