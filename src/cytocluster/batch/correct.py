@@ -101,10 +101,23 @@ def fit_batch_model(X: np.ndarray, batches: np.ndarray, method: str, dim: int = 
 
 def choose_method(X: np.ndarray, batches: np.ndarray, labels: np.ndarray | None, dim: int, seed: int = 0,
                   candidates=("none", "center", "harmony"), max_label_drop: float = 0.02) -> tuple[str, list[dict]]:
-    """Pick the method that minimises slide leakage subject to <= ``max_label_drop`` loss in label kNN bAcc."""
-    from cytocluster.eval.probe import knn_eval, slide_leakage
+    """Pick the method that minimises slide leakage unless it *clearly* loses label signal.
 
-    rows = []
+    Label signal = leave-slide-out kNN-20 bAcc on any proxy labels. With few labels this metric is noisy, so a
+    method is rejected only if the lower bound of a paired bootstrap 90% CI of its bAcc drop vs ``none``
+    exceeds ``max_label_drop`` (i.e. the loss is statistically clear, not sampling noise).
+    """
+    from sklearn.metrics import balanced_accuracy_score
+
+    from cytocluster.eval.probe import knn_predict, paired_bacc_drop, slide_leakage
+
+    lm = None
+    if labels is not None:
+        lm = (labels != None) & (labels.astype(str) != "nan")  # noqa: E711
+        if lm.sum() <= 50:
+            lm = None
+    yi = np.unique(labels[lm].astype(str), return_inverse=True)[1] if lm is not None else None
+    rows, preds = [], {}
     for m in candidates:
         try:
             bm = fit_batch_model(X, batches, m, dim, seed)
@@ -113,14 +126,16 @@ def choose_method(X: np.ndarray, batches: np.ndarray, labels: np.ndarray | None,
             continue
         Z = bm.transform(X, batches)
         r = {"method": m, **slide_leakage(Z, batches)}
-        if labels is not None:
-            lm = labels != None  # noqa: E711
-            lm &= labels.astype(str) != "nan"
-            if lm.sum() > 50:
-                r.update(knn_eval(Z[lm], labels[lm].astype(str), batches[lm], ks=(20,)))
+        if lm is not None:
+            preds[m] = knn_predict(Z[lm], yi, batches[lm], k=20)
+            r["knn20_bacc"] = balanced_accuracy_score(yi, preds[m])
         rows.append(r)
-        log.info("batch method %s: %s", m, r)
     base = next((r for r in rows if r["method"] == "none"), rows[0])
-    ok = [r for r in rows if "knn20_bacc" not in base or r.get("knn20_bacc", 0) >= base["knn20_bacc"] - max_label_drop]
-    best = min(ok, key=lambda r: r["slide_leakage"])
+    for r in rows:
+        r["label_ok"] = True
+        if r["method"] in preds and base["method"] in preds and r is not base:
+            d, lo, hi = paired_bacc_drop(yi, preds[base["method"]], preds[r["method"]], seed=seed)
+            r.update(label_drop=d, label_drop_lo=lo, label_drop_hi=hi, label_ok=lo <= max_label_drop)
+        log.info("batch method %s: %s", r["method"], r)
+    best = min((r for r in rows if r["label_ok"]), key=lambda r: r["slide_leakage"])
     return best["method"], rows

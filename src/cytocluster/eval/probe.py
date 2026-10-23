@@ -43,6 +43,31 @@ def _topk_neighbours(X: np.ndarray, k: int, groups: np.ndarray | None = None, ch
     return idx, sim
 
 
+def knn_predict(X: np.ndarray, yi: np.ndarray, groups: np.ndarray | None, k: int = 20, T: float = 0.07) -> np.ndarray:
+    """Weighted-vote kNN predictions (integer labels ``yi``), excluding same-group neighbours."""
+    idx, sim = _topk_neighbours(X, k, groups)
+    kk = idx.shape[1]
+    w = np.exp(sim / T)
+    w[~np.isfinite(sim)] = 0
+    votes = np.zeros((len(X), int(yi.max()) + 1))
+    np.add.at(votes, (np.repeat(np.arange(len(X)), kk), yi[idx].ravel()), w.ravel())
+    return votes.argmax(1)
+
+
+def paired_bacc_drop(y: np.ndarray, pred_ref: np.ndarray, pred_new: np.ndarray, n_boot: int = 1000,
+                     seed: int = 0) -> tuple[float, float, float]:
+    """bAcc(ref) - bAcc(new) with a paired, class-stratified bootstrap 90% CI -> (drop, lo, hi)."""
+    rng = np.random.default_rng(seed)
+    drop = balanced_accuracy_score(y, pred_ref) - balanced_accuracy_score(y, pred_new)
+    by_cls = [np.flatnonzero(y == c) for c in np.unique(y)]
+    boots = np.empty(n_boot)
+    for b in range(n_boot):
+        i = np.concatenate([rng.choice(ix, len(ix)) for ix in by_cls])
+        boots[b] = balanced_accuracy_score(y[i], pred_ref[i]) - balanced_accuracy_score(y[i], pred_new[i])
+    lo, hi = np.quantile(boots, [0.05, 0.95])
+    return float(drop), float(lo), float(hi)
+
+
 def knn_eval(X: np.ndarray, y: np.ndarray, groups: np.ndarray | None, ks=(10, 20, 100, 200), T: float = 0.07) -> dict:
     classes, yi = np.unique(y, return_inverse=True)
     kmax = max(ks)

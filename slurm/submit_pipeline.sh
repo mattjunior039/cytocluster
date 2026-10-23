@@ -60,15 +60,15 @@ cluster() {
   local e b c r n
   e=$(sub "${1:-}" $GPU --array="$ARRAY_GPU" --cpus-per-task=8 --mem=48G --time=$GPU_TIME -- embed)
   b=$(sub "$e" --cpus-per-task=16 --mem=192G -- batch)
-  c=$(sub "$b" --cpus-per-task=32 --mem=256G --time=48:00:00 -- cluster)
-  r=$(sub "$c" --cpus-per-task=32 --mem=256G -- rare)
+  c=$(sub "$b" --cpus-per-task=24 --mem=192G --time=48:00:00 -- cluster)
+  r=$(sub "$c" --cpus-per-task=24 --mem=192G -- rare)
   n=$(sub "$c" $GPU --cpus-per-task=8 --mem=64G --time=$GPU_TIME -- name)
   sub "$r:$n" --cpus-per-task=16 --mem=192G -- review-build
 }
 sslphase() {
   local e c
   e=$(sub "${1:-}" $GPU --array="$ARRAY_GPU" --cpus-per-task=8 --mem=48G --time=$GPU_TIME -- embed -o embed.encoder=cytofm)
-  c=$(sub "$e" --cpus-per-task=32 --mem=256G -- curate)
+  c=$(sub "$e" --cpus-per-task=24 --mem=192G -- curate)
   sbatch --parsable $ACCT --dependency=afterok:"$c" "$HERE/ssl.sbatch" "${ARGS[@]}"
 }
 

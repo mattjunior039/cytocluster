@@ -158,3 +158,16 @@ def test_pool_modes(mode):
 
     f = {"cls": torch.randn(2, 8), "patch": torch.randn(2, 5, 8), "last4": torch.randn(2, 32)}
     assert pool(f, mode).shape[0] == 2
+
+
+def test_paired_bacc_drop_ci():
+    from cytocluster.eval.probe import paired_bacc_drop
+
+    rng = np.random.default_rng(0)
+    y = rng.integers(0, 3, 600)
+    good = np.where(rng.random(600) < 0.9, y, (y + 1) % 3)
+    bad = np.where(rng.random(600) < 0.5, y, (y + 1) % 3)
+    d, lo, hi = paired_bacc_drop(y, good, bad)
+    assert lo > 0.25 and lo <= d <= hi
+    d, lo, hi = paired_bacc_drop(y, good, good)
+    assert d == lo == hi == 0
