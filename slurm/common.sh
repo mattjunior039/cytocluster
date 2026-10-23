@@ -9,10 +9,18 @@ export CYTOCLUSTER_ENV="${CYTOCLUSTER_ENV:-$ROOT/envs/cytocluster}"
 # never in the group-readable project folder (see docs/HPC.md §0).
 export HF_HOME="${HF_HOME:-$PROJECT/models/hf_cache}"
 export HF_TOKEN_PATH="${HF_TOKEN_PATH:-$HOME/.cache/huggingface/token}"
+# A HF token file must contain only the token (one "hf_..." line); anything else is sent as an invalid credential.
+if [[ -s "$HF_TOKEN_PATH" ]] && ! grep -qxE 'hf_[A-Za-z0-9]+' "$HF_TOKEN_PATH"; then
+  echo "WARNING: $HF_TOKEN_PATH is not a bare hf_ token; gated model downloads will fail (docs/HPC.md §0)" >&2
+fi
 export TORCH_HOME="${TORCH_HOME:-$PROJECT/models/torch_cache}"
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-4}"
 export MKL_NUM_THREADS="$OMP_NUM_THREADS"
 export PYTHONUNBUFFERED=1
+# ~/.bashrc may prepend an old Anaconda lib dir to LD_LIBRARY_PATH; it shadows system and env libraries
+# (it breaks /usr/bin/curl, for one), so drop any anaconda3/miniforge3 lib entries for our jobs.
+LD_LIBRARY_PATH="$(printf %s "${LD_LIBRARY_PATH:-}" | tr ':' '\n' | grep -vE '/(anaconda3|miniforge3)/lib/?$' | grep -v '^$' | paste -sd: - || true)"
+export LD_LIBRARY_PATH
 umask 007   # outputs are group-readable only
 
 # Find a working conda: $CONDA_SH, then a Miniforge/Anaconda install under $ROOT, then one already on PATH.

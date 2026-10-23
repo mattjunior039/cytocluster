@@ -9,15 +9,18 @@ ssh <netid>@discovery8.dartmouth.edu
 export ROOT=/dartfs/rc/nosnapshots/V/VaickusL-nb/EDIT_Interns_2026/users/Matthew_Flowerhill
 cd $ROOT/cytocluster && mkdir -p logs
 
-# 1. Hugging Face token -> your private home dir (never the shared project folder). Paste at the hidden prompt.
+# 1. Hugging Face token -> your private home dir (never the shared project folder). Paste ONLY the hf_... token
+#    at the hidden prompt, then press Enter. The file must contain the bare token and nothing else.
 mkdir -p ~/.cache/huggingface && chmod 700 ~/.cache/huggingface
 read -rs -p "HF token: " T && printf '%s' "$T" > ~/.cache/huggingface/token && unset T && chmod 600 ~/.cache/huggingface/token; echo
+grep -qxE 'hf_[A-Za-z0-9]+' ~/.cache/huggingface/token && echo "token file ok" || echo "token file malformed"
 
 # 2. Build the env + download UNI2-h / Virchow2 / CONCH weights (~30-60 min, CPU job)
-sbatch slurm/setup_env.sbatch
-squeue --me                                   # wait until it disappears
-tail -n 40 logs/setup_env_*.out               # expect "faiss ok", three "-> <path>" lines, "setup done"
+sbatch slurm/setup_env.sbatch                          # add --export=ALL,REBUILD=1 to rebuild from scratch
+squeue --me                                            # wait until it disappears
+tail -n 40 logs/setup_env_*.out    # expect "faiss + torch coexist ok", "HF user: ...", three "-> <path>" lines, "setup done"
 ```
+- Conda provides only Python 3.11. Everything else is pip-installed: torch/torchvision from the PyTorch cu126 index (works on every Discovery GPU, V100 through H200), the rest pinned by `envs/constraints.txt` (the versions the test suite passes with). Mixing conda and pip builds of numpy/faiss/torch caused a NumPy 1.x/2.x ImportError in the first build.
 - If no working conda is found, the setup job installs Miniforge to `$ROOT/miniforge3`. The existing `$ROOT/anaconda3` holds only `lib/` and is skipped.
 - If the GPU partition or account differs, edit `GPU=` in `slurm/submit_pipeline.sh` or `export SBATCH_ACCOUNT=...`.
 - To work interactively (debugging, the review app), use an interactive job, not the submit node: `srun --partition=gpuq --gres=gpu:1 --cpus-per-task=8 --mem=48G --time=4:00:00 --pty bash`, then `source slurm/common.sh`.
@@ -65,6 +68,8 @@ sbatch --partition=gpuq --gres=gpu:1 --cpus-per-task=8 --mem=48G --time=4:00:00 
 `scripts/smoke.sh` runs every stage on one slide with tag `smoke`. Check `logs/cc_smoke_<jobid>.out`; it ends with a `cytocluster info` listing.
 
 ## 5. Troubleshooting
+- **`GatedRepoError 401` / "sending unauthenticated requests".** The token file is missing or malformed (it must hold the bare `hf_...` token only), or you have not accepted the model licence on huggingface.co. Jobs print a warning when the file is malformed.
+- **System tools (`curl`, `git`) fail with library errors on Discovery.** `~/.bashrc` line 9 prepends `$ROOT/anaconda3/lib` (a leftover with only `lib/`) to `LD_LIBRARY_PATH`. Our jobs strip it in `slurm/common.sh`; delete that line from `~/.bashrc` to fix your login shell too.
 - **Segfault in kNN/k-means.** torch and faiss can load clashing OpenMP runtimes. `export CYTOCLUSTER_FAISS=0` falls back to scikit-learn, which is slower but identical in function. faiss is disabled by default on macOS; enable it with `CYTOCLUSTER_FAISS=1`.
 - **Cells split at tile borders.** `detect.overlap_px` (default 256 px = 64 µm at 0.25 mpp) must be at least the largest single-cell diameter. Detections cut by an interior tile edge are flagged `truncated` and lose to whole-cell detections in NMS.
 - **Isolated cells missed.** Tile selection is recall-first (`detect.min_tile_fg: 0.0` keeps any tile with stained pixels). Raise it only if detection time is a problem.

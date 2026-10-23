@@ -1,13 +1,7 @@
 name: cytocluster
-channels: [pytorch, nvidia, conda-forge]
+# conda supplies only the interpreter. Everything else comes from pip (scripts/setup_env.sh) so that numpy,
+# faiss and torch are never mixed across conda and pip builds (that mix caused the NumPy 1.x/2.x ImportError).
+channels: [conda-forge, nodefaults]
 dependencies:
   - python=3.11
   - pip
-  - pytorch=2.4
-  - torchvision
-  - pytorch-cuda=12.1
-  - openslide            # native library for openslide-python
-  - faiss-cpu=1.8
-  - python-igraph
-  - leidenalg
-# the package itself is installed by scripts/setup_env.sh (pip install -e .[all,dev])
