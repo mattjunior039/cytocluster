@@ -47,7 +47,7 @@ Every step writes `outputs/<tag>/_manifests/<step>_*.json`, which records the gi
 |---|---|---|
 | detect | 1 GPU, 4 CPUs, 24 GB | About 1.7 h per slide with the ensemble on an L40S (~240 tiles/min, GPU ~60% busy). Use `--max-tiles 20` for smoke tests |
 | embed | 1 GPU | ViT-B ≈ 2–4k crops/s; ViT-H (UNI2-h, Virchow2) ≈ 400–800/s |
-| batch, cluster, rare | CPU, 192–256 GB | FAISS HNSW for more than 200k cells; clustering runs on a 1M-cell stratified subsample |
+| batch, cluster, rare | CPU, 192–256 GB | FAISS HNSW for more than 200k cells; clustering runs on a 1M-cell slide-balanced subsample (70% E / 30% S compartment) |
 | ssl | 1–4 GPUs, 7 days | `sbatch --gres=gpu:4 slurm/ssl.sbatch -o run.tag=v1` uses DDP through torchrun |
 
 GPU steps go to `gpuq,gpu_preempt` with `--requeue` and an 8 h limit (gpu_preempt's maximum). The

@@ -60,7 +60,7 @@ async function loadList(){
   const cs = await api('/api/clusters?level='+level);
   $('#list').innerHTML = cs.map(c => `<div class="cl ${current===c.cluster?'sel':''}" onclick="openCluster('${esc(c.cluster)}')">
     <b>${esc(c.cluster)}</b> ${c.status?`<span class="pill ${esc(c.status)}">${esc(c.label||c.status)}</span>`:''}
-    ${c.flag_single_slide?'<span class="pill mixed" title="&gt;50% from one slide">1-slide</span>':''}${c.flag_unstable?'<span class="pill proposed">unstable</span>':''}
+    ${c.flag_single_slide?'<span class="pill mixed" title="one slide accounts for &gt;50% of this cluster after adjusting for slide size">1-slide</span>':''}${c.flag_unstable?'<span class="pill proposed">unstable</span>':''}
     <div class="meta">${c.size.toLocaleString()} cells · ${c.n_slides} slides · ${esc(c.signature||'')}</div>
     ${c.name1?`<div class="meta">suggest: ${esc(c.name1)} (${(c.p1*100).toFixed(0)}%)</div>`:''}</div>`).join('');
   progress();

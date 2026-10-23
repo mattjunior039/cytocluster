@@ -25,16 +25,22 @@ def report_cards(cells: pd.DataFrame, level: str, stability: pd.DataFrame | None
     n_slides_total = n_slides_total or cells.slide_uid.nunique()
     pos = cells.slide_status.eq("positive") if "slide_status" in cells else None
     pos_base = float(pos.mean()) if pos is not None else 0.0
+    slide_tot = cells.slide_uid.value_counts()
     for cid, g in cells.groupby(level):
+        vc = g.slide_uid.value_counts()
+        share = vc / slide_tot.reindex(vc.index)  # fraction of each slide's cells that fall in this cluster
         r = {
             "cluster": cid,
             "level": level,
+            "compartment": str(cid)[:1],
             "size": len(g),
             "frac_cells": len(g) / len(cells),
             "n_slides": g.slide_uid.nunique(),
             "frac_slides": g.slide_uid.nunique() / max(n_slides_total, 1),
             "slide_entropy": slide_entropy(g.slide_uid),
-            "top_slide_frac": float(g.slide_uid.value_counts(normalize=True).iloc[0]),
+            "top_slide_frac": float(vc.iloc[0] / len(g)),
+            # slide-size-adjusted dominance: unaffected by one slide simply having many more cells
+            "top_slide_frac_norm": float(share.max() / share.sum()),
         }
         if pos is not None and pos_base > 0:
             # weak slide-level signal: abnormal phenotypes should be over-represented in known-positive slides
@@ -63,7 +69,7 @@ def report_cards(cells: pd.DataFrame, level: str, stability: pd.DataFrame | None
     if stability is not None and len(stability):
         df = df.merge(stability[["cluster", "jaccard"]], on="cluster", how="left")
     # warnings a reviewer should see
-    df["flag_single_slide"] = df.top_slide_frac > 0.5
+    df["flag_single_slide"] = df.top_slide_frac_norm > 0.5
     if "jaccard" in df:
         df["flag_unstable"] = df.jaccard < 0.6
     return df.sort_values("size", ascending=False).reset_index(drop=True)

@@ -50,9 +50,32 @@ def test_fit_hierarchy_and_assign(blobs, cfg):
 def test_stratified_subsample():
     from cytocluster.cluster.hier import stratified_subsample
 
-    meta = pd.DataFrame({"slide_uid": ["a"] * 1000 + ["b"] * 50})
-    s = stratified_subsample(meta, 200, max_per=100)
-    assert len(s) == 200 and (meta.slide_uid.iloc[s] == "b").sum() == 50
+    meta = pd.DataFrame({"slide_uid": ["a"] * 1000 + ["b"] * 50 + ["c"] * 400})
+    s = stratified_subsample(meta, 300)
+    got = meta.slide_uid.iloc[s].value_counts()
+    assert len(s) == 300 and len(set(s)) == 300 and got["b"] == 50 and got["a"] == got["c"] == 125
+    s = stratified_subsample(meta, 300, max_per=60)
+    assert len(s) == 170 and meta.slide_uid.iloc[s].value_counts().max() == 60
+
+
+def test_balanced_quota():
+    from cytocluster.cluster.hier import balanced_quota
+
+    assert balanced_quota([10, 3, 10], 15).tolist() == [6, 3, 6]
+    q = balanced_quota([10, 3, 10], 16)
+    assert q.sum() == 16 and q[1] == 3 and abs(q[0] - q[2]) <= 1
+    assert balanced_quota([2, 3], 100).tolist() == [2, 3]
+
+
+def test_single_slide_flag_adjusts_for_slide_size():
+    from cytocluster.cluster.report import report_cards
+
+    # slide a has 10x the cells of b; cluster X holds the same 50% of each slide -> not slide-specific
+    cells = pd.DataFrame({"slide_uid": ["a"] * 1000 + ["b"] * 100,
+                          "l1": ["X"] * 500 + ["Y"] * 500 + ["X"] * 50 + ["Y"] * 50})
+    cards = report_cards(cells, "l1").set_index("cluster")
+    assert cards.loc["X", "top_slide_frac"] > 0.9 and abs(cards.loc["X", "top_slide_frac_norm"] - 0.5) < 1e-9
+    assert not cards.flag_single_slide.any()
 
 
 def test_rare_scores_find_outliers(cfg):
@@ -231,3 +254,18 @@ def test_name_clusters_debias():
     assert (raw.name1 == "c").all()
     deb = name_clusters(E, cl, ["a", "b", "c"], T)
     assert deb.name1.tolist() == ["a", "b"] and (deb.raw_name1 == "c").all()
+
+
+def test_compartments(cfg, monkeypatch):
+    import cytocluster.cli as cli
+
+    cells = pd.DataFrame({"cell_id": [f"c{i}" for i in range(10)], "slide_uid": ["a"] * 10})
+    ci = pd.DataFrame({"cell_id": cells.cell_id, "is_small": [True] * 4 + [False] * 6})
+    monkeypatch.setattr(cli, "_crop_index", lambda cfg, uids=None: ci)
+    cfg.cluster.compartments = True
+    cfg.cluster.compartment_min_cells = 3
+    assert cli._compartments(cfg, cells).tolist() == ["S"] * 4 + ["E"] * 6
+    cfg.cluster.compartment_min_cells = 5  # too few small objects -> single compartment
+    assert set(cli._compartments(cfg, cells)) == {"C"}
+    cfg.cluster.compartments = False
+    assert set(cli._compartments(cfg, cells)) == {"C"}

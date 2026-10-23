@@ -484,22 +484,54 @@ def cluster(config: str = ConfigOpt, overrides: list[str] = OverOpt):
 
     Z = l2norm(Z)
     c = cfg.cluster
-    sub = stratified_subsample(cells, min(int(c.subsample), len(cells)), c.stratify_by, int(c.max_per_slide), cfg.run.seed)
-    ref, stab, sweep = fit_hierarchy(Z[sub], cfg)
-    d = outputs_dir(cfg, "cluster")
-    atomic_write_parquet(stab, d / "stability.parquet")
-    atomic_write_parquet(sweep, d / "sweep.parquet")
-    if len(sub) < len(Z):
-        lab = assign_all(Z[sub], ref, Z, int(c.knn))
+    comp = _compartments(cfg, cells)
+    budget = int(c.subsample)
+    lab = pd.DataFrame({"l1": "", "l2": "", "assign_conf": 1.0}, index=range(len(cells)))
+    in_sub = np.zeros(len(cells), bool)
+    stabs, sweeps = [], []
+    for pre in sorted(set(comp)):
+        ii = np.flatnonzero(comp == pre)
+        share = 1.0 if len(set(comp)) == 1 else float(c.small_frac if pre == "S" else 1 - c.small_frac)
+        n_sub = min(len(ii), int(round(budget * share)))
+        sub = ii[stratified_subsample(cells.iloc[ii], n_sub, c.stratify_by, c.get("max_per_slide"), cfg.run.seed)]
+        log.info("compartment %s: %d cells, clustering a slide-balanced subsample of %d", pre, len(ii), len(sub))
+        ref, stab, sweep = fit_hierarchy(Z[sub], cfg, prefix=pre)
+        stabs.append(stab.assign(compartment=pre))
+        sweeps.append(sweep.assign(compartment=pre))
+        if len(sub) < len(ii):
+            a = assign_all(Z[sub], ref, Z[ii], int(c.knn))
+            lab.loc[ii, ["l1", "l2", "assign_conf"]] = a[["l1", "l2", "assign_conf"]].to_numpy()
         lab.loc[sub, ["l1", "l2"]] = ref[["l1", "l2"]].to_numpy()
         lab.loc[sub, "assign_conf"] = 1.0
-    else:
-        lab = ref.assign(assign_conf=1.0)
-    out = pd.concat([cells[["cell_id", "slide_uid"]].reset_index(drop=True), lab.reset_index(drop=True)], axis=1)
-    out["in_subsample"] = False
-    out.loc[sub, "in_subsample"] = True
+        in_sub[sub] = True
+    lab["assign_conf"] = lab.assign_conf.astype(float)
+    d = outputs_dir(cfg, "cluster")
+    atomic_write_parquet(pd.concat(stabs, ignore_index=True), d / "stability.parquet")
+    atomic_write_parquet(pd.concat(sweeps, ignore_index=True), d / "sweep.parquet")
+    out = pd.concat([cells[["cell_id", "slide_uid"]].reset_index(drop=True), lab], axis=1)
+    out["compartment"] = comp
+    out["in_subsample"] = in_sub
     atomic_write_parquet(out, d / "cells.parquet")
     typer.echo(f"L1={out.l1.nunique()} L2={out.l2.nunique()} clusters over {len(out)} cells -> {d}")
+
+
+def _compartments(cfg, cells: pd.DataFrame) -> np.ndarray:
+    """Per-cell compartment: ``E`` cell-sized objects (mostly epithelial) and ``S`` small objects (detect.is_small:
+    RBCs, leukocytes, bare nuclei, debris), clustered separately so small objects (often the majority of
+    detections) cannot absorb epithelial phenotypes. ``C`` (single compartment) when disabled or too few cells."""
+    c = cfg.cluster
+    one = np.full(len(cells), "C", dtype=object)
+    if not c.get("compartments", False):
+        return one
+    ci = _crop_index(cfg, cells.slide_uid.unique())
+    if "is_small" not in ci:
+        log.warning("crop index has no is_small column; clustering a single compartment")
+        return one
+    small = cells[["cell_id"]].merge(ci[["cell_id", "is_small"]].drop_duplicates("cell_id"), on="cell_id", how="left")
+    small = small.is_small.fillna(False).to_numpy(bool)
+    if min(small.sum(), (~small).sum()) < int(c.get("compartment_min_cells", 2000)):
+        return one
+    return np.where(small, "S", "E").astype(object)
 
 
 def _aligned_morph(cfg, cell_ids: pd.Series) -> pd.DataFrame | None:

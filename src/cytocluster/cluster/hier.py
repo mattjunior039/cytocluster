@@ -21,17 +21,36 @@ from cytocluster.cluster.graph import ingest, kmeans, knn, leiden, relabel_by_si
 log = logging.getLogger(__name__)
 
 
-def stratified_subsample(meta: pd.DataFrame, n: int, by: str = "slide_uid", max_per: int = 20000, seed: int = 0) -> np.ndarray:
+def balanced_quota(cap: np.ndarray, n: int) -> np.ndarray:
+    """Water-filling: give every group the same quota, capped at what it has, until ``n`` items are allocated."""
+    cap = np.asarray(cap, dtype=int)
+    if cap.sum() <= n:
+        return cap.copy()
+    lo, hi = 0, int(cap.max())
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if np.minimum(cap, mid).sum() <= n:
+            lo = mid
+        else:
+            hi = mid - 1
+    q = np.minimum(cap, lo)
+    q[np.flatnonzero(cap > q)[: n - q.sum()]] += 1
+    return q
+
+
+def stratified_subsample(meta: pd.DataFrame, n: int, by: str = "slide_uid", max_per: int | None = None,
+                         seed: int = 0) -> np.ndarray:
+    """Positional indices of a slide-balanced subsample of up to ``n`` rows. Every group gets an equal share
+    (small groups contribute all their rows; the spare budget is shared equally by the others), so cell-dense
+    slides cannot dominate. ``max_per`` is an optional hard cap per group."""
     rng = np.random.default_rng(seed)
-    groups = meta.groupby(by).indices
-    per = max(1, min(max_per, n // max(len(groups), 1)))
-    picked = []
-    for _, ii in groups.items():
-        picked.append(rng.choice(ii, min(per, len(ii)), replace=False))
-    sel = np.concatenate(picked) if picked else np.zeros(0, int)
-    if len(sel) < n:  # top up from the remainder
-        rest = np.setdiff1d(np.arange(len(meta)), sel)
-        sel = np.concatenate([sel, rng.choice(rest, min(n - len(sel), len(rest)), replace=False)])
+    groups = list(meta.groupby(by, sort=True).indices.values())
+    if not groups:
+        return np.zeros(0, int)
+    sizes = np.array([len(ii) for ii in groups])
+    cap = np.minimum(sizes, int(max_per)) if max_per else sizes
+    quota = balanced_quota(cap, n)
+    sel = np.concatenate([rng.choice(ii, q, replace=False) for ii, q in zip(groups, quota)])
     return np.sort(sel)
 
 
@@ -153,8 +172,10 @@ def _fit_l2(Zm: np.ndarray, name: str, resolutions, knn_k: int, min_size: int, B
     return [f"{name}.{x:02d}" for x in lab], stab, sweep_rows
 
 
-def fit_hierarchy(Z: np.ndarray, cfg, n_jobs: int | None = None) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+def fit_hierarchy(Z: np.ndarray, cfg, n_jobs: int | None = None,
+                  prefix: str = "C") -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Cluster the subsample. Returns (per-cell labels, per-cluster stability table, L2 resolution sweep).
+    Cluster ids are ``<prefix><L1:02d>.<L2:02d>``.
 
     Leiden is single-threaded, so independent runs (L1 bootstraps; the L2 sweeps of different L1 clusters) are
     spread over ``n_jobs`` processes (default: SLURM_CPUS_PER_TASK). Results do not depend on ``n_jobs``."""
@@ -168,27 +189,27 @@ def fit_hierarchy(Z: np.ndarray, cfg, n_jobs: int | None = None) -> tuple[pd.Dat
     log.info("L1: %d clusters; running %d bootstraps on %d workers", len(np.unique(l1)), c.bootstrap, n_jobs)
     ari1, jac1 = bootstrap_stability(Z, l1, method, p1, c.knn, c.bootstrap, c.bootstrap_frac, seed, n_jobs, it)
     log.info("L1: %d clusters, bootstrap ARI %.3f", len(np.unique(l1)), ari1)
-    stab = [{"level": 1, "cluster": f"C{a:02d}", "jaccard": jac1[a], "level_ari": ari1, "size": int((l1 == a).sum())}
+    stab = [{"level": 1, "cluster": f"{prefix}{a:02d}", "jaccard": jac1[a], "level_ari": ari1, "size": int((l1 == a).sum())}
             for a in np.unique(l1)]
     l2 = np.empty(len(Z), dtype=object)
     todo = []
     for a in np.unique(l1):
         m = np.flatnonzero(l1 == a)
         if len(m) < c.l2_min_cells:
-            l2[m] = f"C{a:02d}.00"
+            l2[m] = f"{prefix}{a:02d}.00"
         else:
             todo.append((a, m))
     todo.sort(key=lambda t: -len(t[1]))  # largest first for better load balance
     args = (list(c.l2_resolutions), c.knn, c.min_cluster_size, max(3, c.bootstrap // 2), c.bootstrap_frac,
             c.stability_target, seed, it, c.get("stability_floor"))
-    outs = _run_parallel(_fit_l2, [(Z[m], f"C{a:02d}", *args) for a, m in todo], n_jobs)
+    outs = _run_parallel(_fit_l2, [(Z[m], f"{prefix}{a:02d}", *args) for a, m in todo], n_jobs)
     sweep_rows = []
     for (a, m), (lab, st, sw) in sorted(zip(todo, outs), key=lambda t: t[0][0]):
         l2[m] = lab
         stab += st
         sweep_rows += sw
-        log.info("L2 C%02d: %d sub-clusters", a, len(set(lab)))
-    cells = pd.DataFrame({"l1": [f"C{a:02d}" for a in l1], "l2": l2})
+        log.info("L2 %s%02d: %d sub-clusters", prefix, a, len(set(lab)))
+    cells = pd.DataFrame({"l1": [f"{prefix}{a:02d}" for a in l1], "l2": l2})
     sweep = pd.DataFrame(sweep_rows, columns=["l1", "res", "k", "ari"])
     stab = pd.DataFrame(stab).sort_values(["level", "cluster"], kind="stable").reset_index(drop=True)
     return cells, stab, sweep

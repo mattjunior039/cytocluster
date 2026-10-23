@@ -135,9 +135,12 @@ batch:
   pca_dim: 128
 
 cluster:
-  subsample: 1000000
-  stratify_by: slide_uid
-  max_per_slide: 20000
+  subsample: 1000000          # cells clustered directly (the rest are kNN-assigned), split across compartments
+  stratify_by: slide_uid      # equal share per slide (water-filling), so cell-dense / bloody slides cannot dominate
+  max_per_slide: null         # optional hard cap per slide
+  compartments: true          # cluster cell-sized objects (E..) and small objects (S..: detect.is_small) separately
+  small_frac: 0.3             # share of the subsample given to the small-object compartment
+  compartment_min_cells: 2000 # fewer cells in either compartment -> one compartment (ids C..)
   l1_method: leiden           # leiden | kmeans
   l1_k: 40
   l1_resolution: 0.3
