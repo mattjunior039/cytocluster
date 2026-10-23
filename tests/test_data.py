@@ -209,3 +209,24 @@ def test_positive_enrichment():
     assert cards.loc["x", "frac_positive_slides"] == 1.0 and cards.loc["x", "positive_enrichment"] == 2.0
     assert cards.loc["y", "positive_enrichment"] < 1
     assert "positive_enrichment" not in report_cards(cells.drop(columns="slide_status"), "l1")
+
+
+def test_attach_slide_uids_name_variants():
+    from cytocluster.io.labels import attach_slide_uids
+
+    man = pd.DataFrame({"slide_name": ["123456_", "654321", "777"], "slide_uid": ["Sa", "Sb", "Sc"]})
+    lab = pd.DataFrame({"slide_name": ["123456_", "123456", "mul_NCseg_654321_", "vari_123456_", "x_999_", "777_123456"]})
+    got = attach_slide_uids(lab, man).slide_uid
+    # last name matches two slides -> ambiguous -> unmatched
+    assert got[:4].tolist() == ["Sa", "Sa", "Sb", "Sa"] and got[4:].isna().all()
+
+
+def test_atomic_write_text_concurrent(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from cytocluster.utils.common import atomic_write_text
+
+    p = tmp_path / "m.yaml"
+    with ThreadPoolExecutor(8) as ex:
+        list(ex.map(lambda i: atomic_write_text(f"v{i}", p), range(64)))
+    assert p.read_text().startswith("v") and not list(tmp_path.glob("*.tmp"))

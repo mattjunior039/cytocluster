@@ -49,7 +49,7 @@ detect:
     iou: 0.5
     imgsz: 1024
   cellpose:
-    model: cyto3
+    model: cpsam               # Cellpose-SAM (v4); cyto3 only exists in Cellpose <=3
     diameter_um: 30.0
     nucleus_model: nuclei
     nucleus_diameter_um: 9.0

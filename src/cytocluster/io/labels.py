@@ -103,10 +103,25 @@ def _norm(s: str) -> str:
     return re.sub(r"[\s\-]+", "_", s.strip().lower()).replace("superficiel", "superficial")
 
 
+def _name_key(name: str) -> str:
+    return str(name).strip().strip("_")
+
+
 def attach_slide_uids(df: pd.DataFrame, manifest: pd.DataFrame) -> pd.DataFrame:
-    m = dict(zip(manifest.slide_name.astype(str), manifest.slide_uid))
+    """Map annotation file names to slide_uids. Names may differ from the slide file name by trailing
+    underscores or by a descriptive prefix (``mul_NCseg_<slide>_``), so fall back to a unique ``_``-token match."""
+    m = {_name_key(n): u for n, u in zip(manifest.slide_name.astype(str), manifest.slide_uid)}
+
+    def lookup(name: str):
+        k = _name_key(name)
+        if k in m:
+            return m[k]
+        hits = {m[t] for t in k.split("_") if t in m}
+        return hits.pop() if len(hits) == 1 else None
+
     df = df.copy()
-    df["slide_uid"] = df.slide_name.astype(str).map(m)
+    names = df.slide_name.astype(str)
+    df["slide_uid"] = names.map({n: lookup(n) for n in names.unique()})
     return df
 
 

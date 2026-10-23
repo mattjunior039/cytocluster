@@ -219,6 +219,9 @@ def detect_eval(config: str = ConfigOpt, overrides: list[str] = OverOpt,
         raise typer.BadParameter("no GT geojson found")
     typer.echo("GT label counts:\n" + gt.label_raw.value_counts().head(30).to_string())
     gt = attach_slide_uids(gt[~gt.is_region], man).dropna(subset=["slide_uid"])
+    if gt.empty:
+        raise typer.BadParameter("GT geojson names did not match any slide in the manifest")
+    typer.echo(f"GT on {gt.slide_uid.nunique()} slides")
     if include_regex:
         gt = gt[gt.label_raw.str.contains(include_regex, regex=True)]
     paths = dict(zip(man.slide_uid, man.path))
@@ -240,6 +243,8 @@ def detect_eval(config: str = ConfigOpt, overrides: list[str] = OverOpt,
             rows.append({"backend": be_name, "slide_uid": uid, **evaluate_slide(pred, g)})
             log.info("%s %s %s", be_name, uid, rows[-1])
     res = pd.DataFrame(rows)
+    if res.empty:
+        raise typer.BadParameter("no detector backend produced results")
     d = outputs_dir(cfg, "detect_eval")
     res.to_csv(d / "per_slide.csv", index=False)
     summ = res.groupby("backend").mean(numeric_only=True)
