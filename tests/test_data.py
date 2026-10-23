@@ -258,3 +258,21 @@ def test_openslide_corrupt_tile_fallback(monkeypatch):
     out = s.read_level0(0, 0, 8, 8, level=1)
     assert out.shape == (8, 8, 3) and (out[0, 0] == [10, 20, 30]).all() and s.read_errors == 1
     assert (s.read_level0(0, 0, 4, 4, level=0)[0, 0] == [10, 20, 30]).all()
+
+
+def test_render_overlay(tmp_path):
+    from cytocluster.detect.evaluate import render_overlay
+
+    class S:
+        def read_level0(self, x, y, w, h, level=0):
+            return np.full((h, w, 3), 100, np.uint8)
+
+    gt = pd.DataFrame({"cx": [300.0, 320.0], "cy": [300.0, 330.0],
+                       "wkt": ["POLYGON((250 250,350 250,350 350,250 350,250 250))",
+                               "POLYGON((280 300,360 300,360 360,280 360,280 300))"]})
+    pred = pd.DataFrame({"wkt": ["POLYGON((255 255,345 255,345 345,255 345,255 255))"]})
+    render_overlay(S(), pred, gt, tmp_path / "o.png", size0=512)
+    from PIL import Image
+
+    a = np.asarray(Image.open(tmp_path / "o.png"))
+    assert a.shape == (256, 256, 3) and (a[..., 0] == 230).any() and (a[..., 1] == 200).any()

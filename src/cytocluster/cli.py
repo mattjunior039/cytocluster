@@ -210,7 +210,7 @@ def detect_eval(config: str = ConfigOpt, overrides: list[str] = OverOpt,
     from omegaconf import OmegaConf
 
     from cytocluster.detect.backends import build_backends
-    from cytocluster.detect.evaluate import evaluate_slide, gt_tiles
+    from cytocluster.detect.evaluate import evaluate_slide, gt_tiles, render_overlay
     from cytocluster.detect.run import detect_slide
     from cytocluster.io.labels import attach_slide_uids, load_label_dirs
     from cytocluster.io.slides import open_slide
@@ -230,6 +230,8 @@ def detect_eval(config: str = ConfigOpt, overrides: list[str] = OverOpt,
     paths = dict(zip(man.slide_uid, man.path))
     mpps = dict(zip(man.slide_uid, man.get("mpp", pd.Series([0.25] * len(man)))))
     rows = []
+    d = outputs_dir(cfg, "detect_eval")
+    (d / "overlays").mkdir(exist_ok=True)
     for be_name in backends:
         c2 = OmegaConf.merge(cfg, {"detect": {"backend": be_name}})
         try:
@@ -242,13 +244,15 @@ def detect_eval(config: str = ConfigOpt, overrides: list[str] = OverOpt,
             f = c2.detect.target_mpp / (mpps.get(uid) or s.mpp)
             tiles = gt_tiles(g, (c2.detect.tile_px - c2.detect.overlap_px) * f)
             pred = detect_slide(s, uid, bes, c2, tiles=tiles)
+            if len(pred):
+                pred.to_parquet(d / f"pred_{be_name}_{uid}.parquet")
+            render_overlay(s, pred, g, d / "overlays" / f"{uid}_{be_name}.png")
             s.close()
             rows.append({"backend": be_name, "slide_uid": uid, **evaluate_slide(pred, g)})
             log.info("%s %s %s", be_name, uid, rows[-1])
     res = pd.DataFrame(rows)
     if res.empty:
         raise typer.BadParameter("no detector backend produced results")
-    d = outputs_dir(cfg, "detect_eval")
     res.to_csv(d / "per_slide.csv", index=False)
     summ = res.groupby("backend").mean(numeric_only=True)
     summ.to_csv(d / "summary.csv")
