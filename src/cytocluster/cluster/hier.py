@@ -50,14 +50,24 @@ def n_jobs_default() -> int:
     return max(1, int(os.environ.get("SLURM_CPUS_PER_TASK") or os.cpu_count() or 1))
 
 
-def bootstrap_stability(Z: np.ndarray, ref: np.ndarray, method: str, param: float, knn_k: int, B: int,
-                        frac: float, seed: int, n_jobs: int = 1, leiden_iter: int = 2) -> tuple[float, dict]:
-    """Mean ARI between the reference partition and partitions of bootstrap subsamples (on shared cells),
-    plus per-cluster mean best-match Jaccard (Hennig 2007). Bootstraps run in parallel if ``n_jobs`` > 1."""
+def boot_subsets(n: int, B: int, frac: float, seed: int) -> list[np.ndarray]:
     rng = np.random.default_rng(seed)
-    subs = [np.sort(rng.choice(len(Z), int(frac * len(Z)), replace=False)) for _ in range(B)]
-    jobs = [delayed(_cluster_sub)(Z, sub, method, param, knn_k, seed + 1000 + b, leiden_iter) for b, sub in enumerate(subs)]
-    labs = Parallel(n_jobs=min(n_jobs, B))(jobs) if n_jobs > 1 and B > 1 else [f(*a, **k) for f, a, k in jobs]
+    return [np.sort(rng.choice(n, int(frac * n), replace=False)) for _ in range(B)]
+
+
+def bootstrap_stability(Z: np.ndarray, ref: np.ndarray, method: str, param: float, knn_k: int, B: int,
+                        frac: float, seed: int, n_jobs: int = 1, leiden_iter: int = 2,
+                        graphs: list | None = None) -> tuple[float, dict]:
+    """Mean ARI between the reference partition and partitions of bootstrap subsamples (on shared cells),
+    plus per-cluster mean best-match Jaccard (Hennig 2007). Bootstraps run in parallel if ``n_jobs`` > 1.
+    ``graphs``: precomputed kNN graphs of the ``boot_subsets(len(Z), B, frac, seed)`` subsamples (Leiden only)."""
+    subs = boot_subsets(len(Z), B, frac, seed)
+    if graphs is not None:
+        labs = [leiden(idx, sim, param, seed + 1000 + b, leiden_iter) for b, (idx, sim) in enumerate(graphs)]
+    else:
+        jobs = [delayed(_cluster_sub)(Z, sub, method, param, knn_k, seed + 1000 + b, leiden_iter)
+                for b, sub in enumerate(subs)]
+        labs = Parallel(n_jobs=min(n_jobs, B))(jobs) if n_jobs > 1 and B > 1 else [f(*a, **k) for f, a, k in jobs]
     aris = []
     jac = {c: [] for c in np.unique(ref)}
     for sub, lab in zip(subs, labs):
@@ -90,15 +100,20 @@ def merge_small(Z: np.ndarray, lab: np.ndarray, min_size: int) -> np.ndarray:
 
 def _fit_l2(Zm: np.ndarray, name: str, resolutions, knn_k: int, min_size: int, B: int, frac: float,
             target: float, seed: int, leiden_iter: int = 2) -> tuple[list, list, list]:
-    """L2 resolution sweep inside one L1 cluster -> (labels, stability rows, sweep rows)."""
+    """L2 resolution sweep inside one L1 cluster -> (labels, stability rows, sweep rows).
+    The kNN graphs (full + bootstrap subsamples) are built once and reused for every resolution."""
     best, sweep_rows = None, []
+    g0, boot = knn(Zm, knn_k), None
     for res in resolutions:
-        lab = merge_small(Zm, cluster_once(Zm, "leiden", res, knn_k, seed, leiden_iter), min_size)
+        lab = merge_small(Zm, leiden(*g0, res, seed, leiden_iter), min_size)
         k = len(np.unique(lab))
         if k <= 1:
             sweep_rows.append({"l1": name, "res": res, "k": k, "ari": 1.0})
             continue
-        ari, jac = bootstrap_stability(Zm, lab, "leiden", res, knn_k, B, frac, seed, leiden_iter=leiden_iter)
+        if boot is None:
+            boot = [knn(Zm[s], knn_k) for s in boot_subsets(len(Zm), B, frac, seed)]
+        ari, jac = bootstrap_stability(Zm, lab, "leiden", res, knn_k, B, frac, seed, leiden_iter=leiden_iter,
+                                       graphs=boot)
         sweep_rows.append({"l1": name, "res": res, "k": k, "ari": ari})
         if ari >= target:
             best = (res, relabel_by_size(lab), ari, jac)
