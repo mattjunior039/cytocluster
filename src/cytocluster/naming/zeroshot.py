@@ -13,14 +13,22 @@ def load_prompts(taxonomy_path: str) -> dict[str, list[str]]:
     return {c["id"]: c["prompts"] for c in tax["classes"] if c.get("prompts")}
 
 
+def conch_tokenize(tokenizer, texts: list[str]) -> torch.Tensor:
+    """``conch.open_clip_custom.tokenize`` without ``batch_encode_plus`` (removed in transformers 5).
+    Context is 128 tokens; the last is reserved for <cls>, so encode 127 and pad one placeholder."""
+    ids = tokenizer(list(texts), max_length=127, add_special_tokens=True, return_token_type_ids=False,
+                    truncation=True, padding="max_length", return_tensors="pt")["input_ids"]
+    return torch.nn.functional.pad(ids, (0, 1), value=tokenizer.pad_token_id)
+
+
 @torch.no_grad()
 def text_embeddings(clip_model, prompts: dict[str, list[str]], device: str) -> tuple[list[str], torch.Tensor]:
-    from conch.open_clip_custom import get_tokenizer, tokenize
+    from conch.open_clip_custom import get_tokenizer
 
     tok = get_tokenizer()
     names, embs = [], []
     for cid, ps in prompts.items():
-        t = tokenize(texts=ps, tokenizer=tok).to(device)
+        t = conch_tokenize(tok, ps).to(device)
         e = clip_model.encode_text(t)
         e = torch.nn.functional.normalize(e, dim=-1).mean(0)
         embs.append(torch.nn.functional.normalize(e, dim=-1))

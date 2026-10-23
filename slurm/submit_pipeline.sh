@@ -11,6 +11,7 @@
 #   recluster: `post` without batch (cluster -> rare + name -> review-build)
 #   relabel : cluster -> name -> review-build, keeping rare scores (rare uses L1 only; use after L2-only changes).
 #             RARE_JOB=<jobid> makes review-build also wait for a still-running rare job.
+#   review  : name -> review-build (resume after cluster + rare are done)
 #   all     : prep -> bench -> cluster  (SSL is submitted separately; it takes days)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -84,6 +85,11 @@ relabel() {
   n=$(sub "$c" $GPU --cpus-per-task=8 --mem=64G --time=$GPU_TIME -- name)
   sub "$n${RARE_JOB:+:$RARE_JOB}" --cpus-per-task=16 --mem=96G --time=6:00:00 -- review-build
 }
+review() {
+  local n
+  n=$(sub "${1:-}" $GPU --cpus-per-task=8 --mem=64G --time=$GPU_TIME -- name)
+  sub "$n" --cpus-per-task=16 --mem=96G --time=6:00:00 -- review-build
+}
 sslphase() {
   local e c
   e=$(sub "${1:-}" $GPU --array="$ARRAY_GPU" --cpus-per-task=8 --mem=48G --time=$GPU_TIME -- embed -o embed.encoder=cytofm)
@@ -100,7 +106,8 @@ case "$PHASE" in
   post)    post ;;
   recluster) recluster ;;
   relabel) relabel ;;
+  review)  review ;;
   all)     j=$(prep); j=$(bench "$j"); cluster "$j" ;;
-  *) sed -n 2,14p "$0"; exit 1 ;;
+  *) sed -n 2,15p "$0"; exit 1 ;;
 esac
 echo "submitted; monitor with: squeue -u \$USER ; logs in $PROJECT/logs/"
