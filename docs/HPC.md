@@ -83,3 +83,7 @@ sbatch --partition=gpuq --gres=gpu:1 --cpus-per-task=8 --mem=48G --time=4:00:00 
   handle, re-read the region from a finer level (or return white if too large), and count it as `read_errors` in the slide's QC json.
 - **detect-eval scores** — cx_20260513 GT has 3 polygons per cell (`squamous` whole cell, `C` cytoplasm, `N` nucleus); detect-eval
   scores against `squamous` by default (`--include-regex` to change).
+- **`OSError: AF_UNIX path too long` / a GPU job that hangs after DataLoader worker tracebacks.** Worker processes pass tensors over
+  Unix sockets created under `$TMPDIR`, and the socket path must be under 108 characters. Jobs therefore use `~/.cct/<jobid>` (set
+  `CC_TMP_BASE` to change it), not the long project path. A harmless `Device or resource busy: '.nfs…'` traceback can appear at exit
+  on NFS; the job's exit trap removes the folder.

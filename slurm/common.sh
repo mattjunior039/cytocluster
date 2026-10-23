@@ -30,9 +30,11 @@ export PYTHONUNBUFFERED=1
 LD_LIBRARY_PATH="$(printf %s "${LD_LIBRARY_PATH:-}" | tr ':' '\n' | grep -vE '/(anaconda3|miniforge3)/lib/?$' | grep -v '^$' | paste -sd: - || true)"
 export LD_LIBRARY_PATH
 umask 007   # outputs are group-readable only
-# Keep job temp files inside the project folder (pip, torch compile, etc. otherwise use /scratch or /tmp).
+# Keep job temp files in our own space (pip, torch compile, etc. otherwise use /scratch or /tmp). The path must
+# be short: multiprocessing/DataLoader workers create AF_UNIX sockets under it (108-char limit), so use $HOME
+# rather than the long project path.
 if [[ -n "${SLURM_JOB_ID:-}" ]]; then
-  export TMPDIR="$PROJECT/tmp/${SLURM_JOB_ID}${SLURM_ARRAY_TASK_ID:+_$SLURM_ARRAY_TASK_ID}"
+  export TMPDIR="${CC_TMP_BASE:-$HOME/.cct}/${SLURM_JOB_ID}${SLURM_ARRAY_TASK_ID:+_$SLURM_ARRAY_TASK_ID}"
   mkdir -p "$TMPDIR"
   trap 'rm -rf "$TMPDIR"' EXIT
 fi
