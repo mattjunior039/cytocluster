@@ -48,7 +48,8 @@ prep() {
   local j0 j1 j2 j3 j4
   j0=$(sub "${1:-}" --cpus-per-task=4 --mem=8G --time=4:00:00 -- manifest)
   j1=$(sub "$j0" --array="$ARRAY_CPU" --cpus-per-task=4 --mem=16G -- qc)
-  j2=$(sub "$j1" $GPU --array="$ARRAY_GPU" --cpus-per-task=8 --mem=48G --time=$GPU_TIME -- detect)
+  # detect is GPU-bound (~1 CPU busy, <3 GB RSS); 4 CPUs lets 8 tasks fit the free account's 32-CPU cap
+  j2=$(sub "$j1" $GPU --array="$ARRAY_GPU" --cpus-per-task=4 --mem=24G --time=$GPU_TIME -- detect)
   j3=$(sub "$j2" --array="$ARRAY_CPU" --cpus-per-task=4 --mem=16G -- crops)
   j4=$(sub "$j3" --array="$ARRAY_CPU" --cpus-per-task=4 --mem=16G -- morph)
   j5=$(sub "$j3" --cpus-per-task=4 --mem=32G -- labels)
