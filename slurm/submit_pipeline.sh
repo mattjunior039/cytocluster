@@ -20,9 +20,10 @@ from cytocluster.config import load_config
 ov=[a for i,a in enumerate(sys.argv[1:]) if i>0 and sys.argv[i] in ("-o","--override")]
 cfg=load_config(None, ov)
 try:
-    m=pd.read_parquet(f"{cfg.paths.outputs}/manifest/manifest.parquet"); n=len(m)
-    if cfg.slides.limit: n=min(n,int(cfg.slides.limit))
+    n=len(pd.read_parquet(f"{cfg.paths.outputs}/manifest/manifest.parquet"))
 except Exception: n=200
+if cfg.slides.include: n=min(n,len(cfg.slides.include))
+if cfg.slides.limit: n=min(n,int(cfg.slides.limit))
 print(n)
 PY
 )}"
@@ -45,8 +46,8 @@ prep() {
   j2=$(sub "$j1" $GPU --array="$ARRAY_GPU" --cpus-per-task=8 --mem=48G --time=48:00:00 -- detect)
   j3=$(sub "$j2" --array="$ARRAY_CPU" --cpus-per-task=4 --mem=16G -- crops)
   j4=$(sub "$j3" --array="$ARRAY_CPU" --cpus-per-task=4 --mem=16G -- morph)
-  sub "$j3" --cpus-per-task=4 --mem=32G -- labels >/dev/null
-  echo "$j4"
+  j5=$(sub "$j3" --cpus-per-task=4 --mem=32G -- labels)
+  echo "$j4:$j5"
 }
 bench() { sub "${1:-}" $GPU --cpus-per-task=8 --mem=64G --time=48:00:00 -- bench; }
 cluster() {

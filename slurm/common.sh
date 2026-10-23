@@ -14,6 +14,14 @@ if [[ -s "$HF_TOKEN_PATH" ]] && ! grep -qxE 'hf_[A-Za-z0-9]+' "$HF_TOKEN_PATH"; 
   echo "WARNING: $HF_TOKEN_PATH is not a bare hf_ token; gated model downloads will fail (docs/HPC.md §0)" >&2
 fi
 export TORCH_HOME="${TORCH_HOME:-$PROJECT/models/torch_cache}"
+# Keep every tool cache/config inside the project folder: jobs must not write to $HOME or other shared dirs.
+export CC_CACHE="${CC_CACHE:-$PROJECT/.cache}"
+export XDG_CACHE_HOME="$CC_CACHE" XDG_CONFIG_HOME="$CC_CACHE/config"
+export YOLO_CONFIG_DIR="$CC_CACHE/ultralytics" MPLCONFIGDIR="$CC_CACHE/matplotlib"
+export CELLPOSE_LOCAL_MODELS_PATH="$PROJECT/models/cellpose" TRITON_CACHE_DIR="$CC_CACHE/triton"
+export NUMBA_CACHE_DIR="$CC_CACHE/numba" PIP_CACHE_DIR="$CC_CACHE/pip" TMPDIR="$CC_CACHE/tmp"
+export HF_HUB_DISABLE_TELEMETRY=1
+mkdir -p "$TMPDIR" "$XDG_CONFIG_HOME" "$YOLO_CONFIG_DIR" "$MPLCONFIGDIR" "$CELLPOSE_LOCAL_MODELS_PATH" 2>/dev/null || true
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-4}"
 export MKL_NUM_THREADS="$OMP_NUM_THREADS"
 export PYTHONUNBUFFERED=1
@@ -22,6 +30,12 @@ export PYTHONUNBUFFERED=1
 LD_LIBRARY_PATH="$(printf %s "${LD_LIBRARY_PATH:-}" | tr ':' '\n' | grep -vE '/(anaconda3|miniforge3)/lib/?$' | grep -v '^$' | paste -sd: - || true)"
 export LD_LIBRARY_PATH
 umask 007   # outputs are group-readable only
+# Keep job temp files inside the project folder (pip, torch compile, etc. otherwise use /scratch or /tmp).
+if [[ -n "${SLURM_JOB_ID:-}" ]]; then
+  export TMPDIR="$PROJECT/tmp/${SLURM_JOB_ID}${SLURM_ARRAY_TASK_ID:+_$SLURM_ARRAY_TASK_ID}"
+  mkdir -p "$TMPDIR"
+  trap 'rm -rf "$TMPDIR"' EXIT
+fi
 
 # Find a working conda: $CONDA_SH, then a Miniforge/Anaconda install under $ROOT, then one already on PATH.
 cc_conda_init() {
