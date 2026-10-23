@@ -73,3 +73,7 @@ sbatch --partition=gpuq --gres=gpu:1 --cpus-per-task=8 --mem=48G --time=4:00:00 
 - **Segfault in kNN/k-means.** torch and faiss can load clashing OpenMP runtimes. `export CYTOCLUSTER_FAISS=0` falls back to scikit-learn, which is slower but identical in function. faiss is disabled by default on macOS; enable it with `CYTOCLUSTER_FAISS=1`.
 - **Cells split at tile borders.** `detect.overlap_px` (default 256 px = 64 µm at 0.25 mpp) must be at least the largest single-cell diameter. Detections cut by an interior tile edge are flagged `truncated` and lose to whole-cell detections in NMS.
 - **Isolated cells missed.** Tile selection is recall-first (`detect.min_tile_fg: 0.0` keeps any tile with stained pixels). Raise it only if detection time is a problem.
+- **`OpenSlideError: Not a JPEG file`** — a few Aperio files contain a corrupt JPEG tile at one pyramid level. Reads now reopen the
+  handle, re-read the region from a finer level (or return white if too large), and count it as `read_errors` in the slide's QC json.
+- **detect-eval scores** — cx_20260513 GT has 3 polygons per cell (`squamous` whole cell, `C` cytoplasm, `N` nucleus); detect-eval
+  scores against `squamous` by default (`--include-regex` to change).

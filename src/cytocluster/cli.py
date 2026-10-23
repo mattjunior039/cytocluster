@@ -201,7 +201,10 @@ def detect(config: str = ConfigOpt, overrides: list[str] = OverOpt, force: bool 
 @app.command("detect-eval")
 def detect_eval(config: str = ConfigOpt, overrides: list[str] = OverOpt,
                 backends: list[str] = typer.Option(["yolo", "cellpose", "ensemble"], "--backend"),
-                include_regex: str = typer.Option(None, help="only GT labels matching this regex (default: all cell-sized)"),
+                include_regex: str = typer.Option(
+                    "(?i)^squamous$",
+                    help="GT labels to score against. cx_20260513 has 3 polygons per cell: squamous (whole cell), "
+                         "C (cytoplasm), N (nucleus); detections are whole cells"),
                 max_slides: int = 20):
     """Compare detection backends against the GT polygons (cx_20260513) without detecting whole slides."""
     from omegaconf import OmegaConf

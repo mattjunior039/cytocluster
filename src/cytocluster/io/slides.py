@@ -7,14 +7,18 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import logging
 import os
 import secrets
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from PIL import Image
+
+log = logging.getLogger(__name__)
 
 DEFAULT_MPP = 0.25  # Aperio 40x
 
@@ -81,9 +85,55 @@ class OpenSlideWSI(SlideBase):
         self.dimensions = self._s.dimensions
         self.level_downsamples = tuple(float(d) for d in self._s.level_downsamples)
         self.properties = dict(props)
+        self.read_errors = 0
+        self._lock = threading.Lock()
+
+    MAX_FALLBACK_PX = 64_000_000
+
+    def _reopen(self, broken) -> None:
+        # OpenSlide handles are unusable after any read error; threads may race here, so only swap once
+        import openslide
+
+        with self._lock:
+            if self._s is broken:
+                self._s = openslide.OpenSlide(self.path)
 
     def read_level0(self, x: int, y: int, w: int, h: int, level: int = 0) -> np.ndarray:
-        img = self._s.read_region((x, y), level, (w, h))
+        """Read ``(w, h)`` level-``level`` pixels at level-0 ``(x, y)``. A corrupt JPEG tile (seen in a few Aperio
+        files) is re-read from a finer level and downsampled; if that also fails the region is returned white."""
+        import openslide
+
+        h_ = self._s
+        try:
+            img = h_.read_region((x, y), level, (w, h))
+        except openslide.OpenSlideError as e:
+            self._reopen(h_)
+            with self._lock:
+                self.read_errors += 1
+                n = self.read_errors
+            if n <= 5:
+                log.warning("%s: unreadable region (%d,%d) level %d: %s", Path(self.path).name, x, y, level, e)
+            return self._read_fallback(x, y, w, h, level)
+        return self._to_rgb(img)
+
+    def _read_fallback(self, x: int, y: int, w: int, h: int, level: int) -> np.ndarray:
+        import openslide
+
+        for finer in range(level - 1, -1, -1):
+            f = self.level_downsamples[level] / self.level_downsamples[finer]
+            fw, fh = int(round(w * f)), int(round(h * f))
+            if fw * fh > self.MAX_FALLBACK_PX:
+                break
+            h_ = self._s
+            try:
+                img = self._to_rgb(h_.read_region((x, y), finer, (fw, fh)))
+                return np.asarray(Image.fromarray(img).resize((w, h), Image.BILINEAR))
+            except openslide.OpenSlideError:
+                self._reopen(h_)
+        return np.full((h, w, 3), 255, dtype=np.uint8)
+
+    @staticmethod
+    def _to_rgb(img) -> np.ndarray:
         arr = np.asarray(img)
         rgb = arr[..., :3].astype(np.float32)
         alpha = arr[..., 3:4].astype(np.float32) / 255.0

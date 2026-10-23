@@ -230,3 +230,31 @@ def test_atomic_write_text_concurrent(tmp_path):
     with ThreadPoolExecutor(8) as ex:
         list(ex.map(lambda i: atomic_write_text(f"v{i}", p), range(64)))
     assert p.read_text().startswith("v") and not list(tmp_path.glob("*.tmp"))
+
+
+def test_openslide_corrupt_tile_fallback(monkeypatch):
+    openslide = pytest.importorskip("openslide")
+    from cytocluster.io.slides import OpenSlideWSI
+
+    class FakeHandle:
+        def __init__(self):
+            self.broken = False
+
+        def read_region(self, loc, level, size):
+            if self.broken or level == 1:
+                self.broken = True  # sticky, like OpenSlide
+                raise openslide.OpenSlideError("Not a JPEG file")
+            from PIL import Image
+
+            return Image.new("RGBA", size, (10, 20, 30, 255))
+
+    s = OpenSlideWSI.__new__(OpenSlideWSI)
+    s.path, s.read_errors, s.level_downsamples = "x.svs", 0, (1.0, 4.0)
+    import threading
+
+    s._lock = threading.Lock()
+    s._s = FakeHandle()
+    monkeypatch.setattr(openslide, "OpenSlide", lambda p: FakeHandle())  # reopen gives a fresh handle
+    out = s.read_level0(0, 0, 8, 8, level=1)
+    assert out.shape == (8, 8, 3) and (out[0, 0] == [10, 20, 30]).all() and s.read_errors == 1
+    assert (s.read_level0(0, 0, 4, 4, level=0)[0, 0] == [10, 20, 30]).all()

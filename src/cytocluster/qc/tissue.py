@@ -82,5 +82,6 @@ def run_slide_qc(slide: SlideBase, cfg) -> tuple[pd.DataFrame, dict]:
         "fg_frac_slide": float(fg.mean()),
         "frac_in_focus": float(tiles.in_focus.mean()) if len(tiles) else 0.0,
         "focus_median": float(tiles.focus.median()) if len(tiles) else 0.0,
+        "read_errors": int(getattr(slide, "read_errors", 0)),  # corrupt image tiles replaced by fallback reads
     }
     return tiles, summary
