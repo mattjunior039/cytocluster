@@ -327,3 +327,13 @@ def test_run_bench_end_to_end(tmp_path, monkeypatch):
     assert {"knn20_bacc", "lin_bacc", "k16_nmi"} <= set(res.columns)
     rank = pd.read_csv(tmp_path / "out" / "bench_ranking.csv")
     assert len(rank) and rank.score.iloc[0] > 0.8
+
+
+def test_cap_small_cells():
+    from cytocluster.store.crops import cap_small_cells
+
+    cells = pd.DataFrame({"cell_id": range(100), "is_small": [True] * 80 + [False] * 20})
+    out = cap_small_cells(cells, 10, seed="a")
+    assert len(out) == 30 and (~out.is_small).sum() == 20
+    assert out.cell_id.tolist() == cap_small_cells(cells, 10, seed="a").cell_id.tolist()
+    assert len(cap_small_cells(cells, None)) == 100

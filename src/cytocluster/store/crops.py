@@ -6,6 +6,7 @@ readable with standard tools and WebDataset. The index stores data offsets for O
 
 from __future__ import annotations
 
+import hashlib
 import io
 import os
 import tarfile
@@ -86,6 +87,20 @@ class ShardWriter:
 
 def _round512(n: int) -> int:
     return (n + 511) // 512 * 512
+
+
+def cap_small_cells(cells: pd.DataFrame, max_small: int | None, seed: str = "0") -> pd.DataFrame:
+    """Keep every non-small object and at most ``max_small`` randomly chosen ``is_small`` objects (lymphocytes,
+    neutrophils, debris can be >80% of an inflamed slide). The detect table keeps the full counts."""
+    if not max_small or "is_small" not in cells:
+        return cells
+    small = cells.is_small.to_numpy(bool)
+    if small.sum() <= max_small:
+        return cells
+    rng = np.random.default_rng(int(hashlib.sha1(seed.encode()).hexdigest()[:8], 16))
+    keep = ~small
+    keep[rng.choice(np.flatnonzero(small), int(max_small), replace=False)] = True
+    return cells[keep].reset_index(drop=True)
 
 
 def write_slide_crops(slide: SlideBase, cells: pd.DataFrame, out_dir: str | Path, cfg, prefix: str) -> pd.DataFrame:

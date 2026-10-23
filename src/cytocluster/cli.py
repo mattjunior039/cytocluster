@@ -263,7 +263,7 @@ def detect_eval(config: str = ConfigOpt, overrides: list[str] = OverOpt,
 def crops(config: str = ConfigOpt, overrides: list[str] = OverOpt, force: bool = ForceOpt):
     """Write cell-centred crops (fixed physical FOV) + masks into tar shards with a byte-offset index."""
     from cytocluster.io.slides import open_slide
-    from cytocluster.store.crops import write_slide_crops
+    from cytocluster.store.crops import cap_small_cells, write_slide_crops
 
     cfg, _ = _setup("crops", config, overrides)
     d = outputs_dir(cfg, "crops")
@@ -275,6 +275,7 @@ def crops(config: str = ConfigOpt, overrides: list[str] = OverOpt, force: bool =
         cells = pd.read_parquet(det / f"{r.slide_uid}.parquet")
         if cells.empty:
             continue
+        cells = cap_small_cells(cells, cfg.crops.get("max_small_per_slide"), seed=f"{cfg.run.seed}-{r.slide_uid}")
         s = open_slide(r.path)
         idx = write_slide_crops(s, cells, d / r.slide_uid, cfg, prefix=r.slide_uid)
         s.close()

@@ -73,6 +73,7 @@ crops:
   jpeg_quality: 92
   shard_size: 5000
   save_mask: true
+  max_small_per_slide: null   # e.g. 50000: cap is_small objects (inflammatory cells/debris) per slide; null = keep all
 
 morph:
   enabled: true
