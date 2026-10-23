@@ -34,15 +34,16 @@ def stratified_subsample(meta: pd.DataFrame, n: int, by: str = "slide_uid", max_
     return np.sort(sel)
 
 
-def cluster_once(Z: np.ndarray, method: str, k_or_res: float, knn_k: int, seed: int) -> np.ndarray:
+def cluster_once(Z: np.ndarray, method: str, k_or_res: float, knn_k: int, seed: int, leiden_iter: int = 2) -> np.ndarray:
     if method == "kmeans":
         return kmeans(Z, int(k_or_res), seed)[0]
     idx, sim = knn(Z, knn_k)
-    return leiden(idx, sim, k_or_res, seed)
+    return leiden(idx, sim, k_or_res, seed, leiden_iter)
 
 
-def _cluster_sub(Z: np.ndarray, sub: np.ndarray, method: str, param: float, knn_k: int, seed: int) -> np.ndarray:
-    return cluster_once(Z[sub], method, param, knn_k, seed)
+def _cluster_sub(Z: np.ndarray, sub: np.ndarray, method: str, param: float, knn_k: int, seed: int,
+                 leiden_iter: int = 2) -> np.ndarray:
+    return cluster_once(Z[sub], method, param, knn_k, seed, leiden_iter)
 
 
 def n_jobs_default() -> int:
@@ -50,12 +51,12 @@ def n_jobs_default() -> int:
 
 
 def bootstrap_stability(Z: np.ndarray, ref: np.ndarray, method: str, param: float, knn_k: int, B: int,
-                        frac: float, seed: int, n_jobs: int = 1) -> tuple[float, dict]:
+                        frac: float, seed: int, n_jobs: int = 1, leiden_iter: int = 2) -> tuple[float, dict]:
     """Mean ARI between the reference partition and partitions of bootstrap subsamples (on shared cells),
     plus per-cluster mean best-match Jaccard (Hennig 2007). Bootstraps run in parallel if ``n_jobs`` > 1."""
     rng = np.random.default_rng(seed)
     subs = [np.sort(rng.choice(len(Z), int(frac * len(Z)), replace=False)) for _ in range(B)]
-    jobs = [delayed(_cluster_sub)(Z, sub, method, param, knn_k, seed + 1000 + b) for b, sub in enumerate(subs)]
+    jobs = [delayed(_cluster_sub)(Z, sub, method, param, knn_k, seed + 1000 + b, leiden_iter) for b, sub in enumerate(subs)]
     labs = Parallel(n_jobs=min(n_jobs, B))(jobs) if n_jobs > 1 and B > 1 else [f(*a, **k) for f, a, k in jobs]
     aris = []
     jac = {c: [] for c in np.unique(ref)}
@@ -88,16 +89,16 @@ def merge_small(Z: np.ndarray, lab: np.ndarray, min_size: int) -> np.ndarray:
 
 
 def _fit_l2(Zm: np.ndarray, name: str, resolutions, knn_k: int, min_size: int, B: int, frac: float,
-            target: float, seed: int) -> tuple[list, list, list]:
+            target: float, seed: int, leiden_iter: int = 2) -> tuple[list, list, list]:
     """L2 resolution sweep inside one L1 cluster -> (labels, stability rows, sweep rows)."""
     best, sweep_rows = None, []
     for res in resolutions:
-        lab = merge_small(Zm, cluster_once(Zm, "leiden", res, knn_k, seed), min_size)
+        lab = merge_small(Zm, cluster_once(Zm, "leiden", res, knn_k, seed, leiden_iter), min_size)
         k = len(np.unique(lab))
         if k <= 1:
             sweep_rows.append({"l1": name, "res": res, "k": k, "ari": 1.0})
             continue
-        ari, jac = bootstrap_stability(Zm, lab, "leiden", res, knn_k, B, frac, seed)
+        ari, jac = bootstrap_stability(Zm, lab, "leiden", res, knn_k, B, frac, seed, leiden_iter=leiden_iter)
         sweep_rows.append({"l1": name, "res": res, "k": k, "ari": ari})
         if ari >= target:
             best = (res, relabel_by_size(lab), ari, jac)
@@ -118,11 +119,12 @@ def fit_hierarchy(Z: np.ndarray, cfg, n_jobs: int | None = None) -> tuple[pd.Dat
     c = cfg.cluster
     seed = int(cfg.run.seed)
     n_jobs = n_jobs or n_jobs_default()
+    it = int(c.get("leiden_iterations", 2))
     method = c.l1_method
     p1 = c.l1_k if method == "kmeans" else c.l1_resolution
-    l1 = relabel_by_size(merge_small(Z, cluster_once(Z, method, p1, c.knn, seed), c.min_cluster_size))
+    l1 = relabel_by_size(merge_small(Z, cluster_once(Z, method, p1, c.knn, seed, it), c.min_cluster_size))
     log.info("L1: %d clusters; running %d bootstraps on %d workers", len(np.unique(l1)), c.bootstrap, n_jobs)
-    ari1, jac1 = bootstrap_stability(Z, l1, method, p1, c.knn, c.bootstrap, c.bootstrap_frac, seed, n_jobs)
+    ari1, jac1 = bootstrap_stability(Z, l1, method, p1, c.knn, c.bootstrap, c.bootstrap_frac, seed, n_jobs, it)
     log.info("L1: %d clusters, bootstrap ARI %.3f", len(np.unique(l1)), ari1)
     stab = [{"level": 1, "cluster": f"C{a:02d}", "jaccard": jac1[a], "level_ari": ari1, "size": int((l1 == a).sum())}
             for a in np.unique(l1)]
@@ -136,7 +138,7 @@ def fit_hierarchy(Z: np.ndarray, cfg, n_jobs: int | None = None) -> tuple[pd.Dat
             todo.append((a, m))
     todo.sort(key=lambda t: -len(t[1]))  # largest first for better load balance
     args = (list(c.l2_resolutions), c.knn, c.min_cluster_size, max(3, c.bootstrap // 2), c.bootstrap_frac,
-            c.stability_target, seed)
+            c.stability_target, seed, it)
     jobs = [delayed(_fit_l2)(Z[m], f"C{a:02d}", *args) for a, m in todo]
     outs = Parallel(n_jobs=n_jobs)(jobs) if n_jobs > 1 and len(jobs) > 1 else [f(*a, **k) for f, a, k in jobs]
     sweep_rows = []

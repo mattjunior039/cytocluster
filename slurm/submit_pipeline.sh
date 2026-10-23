@@ -8,6 +8,7 @@
 #   ssl     : embed base CytoFM[array] -> curate -> ssl (GPU, long)
 #   cluster : embed[array, final encoder] -> batch -> cluster -> rare -> name(GPU) -> review-build
 #   post    : the `cluster` phase without embed (re-run clustering on existing embeddings)
+#   recluster: `post` without batch (cluster -> rare + name -> review-build)
 #   all     : prep -> bench -> cluster  (SSL is submitted separately; it takes days)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -63,12 +64,17 @@ cluster() {
   post "$e"
 }
 post() {  # everything after embedding; re-runnable on its own
-  local b c r n
-  b=$(sub "${1:-}" --cpus-per-task=16 --mem=192G -- batch)
-  c=$(sub "$b" --cpus-per-task=24 --mem=192G --time=48:00:00 -- cluster)
-  r=$(sub "$c" --cpus-per-task=24 --mem=192G -- rare)
+  local b
+  b=$(sub "${1:-}" --cpus-per-task=8 --mem=64G --time=4:00:00 -- batch)
+  recluster "$b"
+}
+recluster() {  # cluster -> rare + name -> review-build on the existing batch-corrected embeddings
+  local c r n
+  # short limits + modest memory let the backfill scheduler start these much sooner on the free account
+  c=$(sub "${1:-}" --cpus-per-task=24 --mem=128G --time=12:00:00 -- cluster)
+  r=$(sub "$c" --cpus-per-task=24 --mem=128G --time=8:00:00 -- rare)
   n=$(sub "$c" $GPU --cpus-per-task=8 --mem=64G --time=$GPU_TIME -- name)
-  sub "$r:$n" --cpus-per-task=16 --mem=192G -- review-build
+  sub "$r:$n" --cpus-per-task=16 --mem=96G --time=6:00:00 -- review-build
 }
 sslphase() {
   local e c
@@ -84,6 +90,7 @@ case "$PHASE" in
   ssl)     sslphase ;;
   cluster) cluster ;;
   post)    post ;;
+  recluster) recluster ;;
   all)     j=$(prep); j=$(bench "$j"); cluster "$j" ;;
   *) sed -n 2,12p "$0"; exit 1 ;;
 esac

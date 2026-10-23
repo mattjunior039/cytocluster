@@ -64,8 +64,11 @@ def knn(X: np.ndarray, k: int, query: np.ndarray | None = None, exclude_self: bo
     return idx.astype(np.int64), sim.astype(np.float32)
 
 
-def leiden(idx: np.ndarray, sim: np.ndarray, resolution: float = 1.0, seed: int = 0) -> np.ndarray:
-    """Leiden (RB-configuration) on the symmetrised weighted kNN graph."""
+def leiden(idx: np.ndarray, sim: np.ndarray, resolution: float = 1.0, seed: int = 0, n_iterations: int = 2) -> np.ndarray:
+    """Leiden (modularity with resolution == RB-configuration) on the symmetrised weighted kNN graph.
+
+    Uses igraph's C implementation (10-20x faster than leidenalg; Scanpy's default flavour) with
+    ``n_iterations`` refinement passes (-1 = until stable); leidenalg is the fallback."""
     n = len(idx)
     src = np.repeat(np.arange(n), idx.shape[1])
     dst = idx.ravel()
@@ -79,13 +82,21 @@ def leiden(idx: np.ndarray, sim: np.ndarray, resolution: float = 1.0, seed: int 
     edges_ok = edges[:, 0] != edges[:, 1]
     edges, weights = edges[edges_ok], weights[edges_ok]
     try:
+        import random
+
         import igraph as ig
+
+        g = ig.Graph(n=n, edges=edges, directed=False)
+        g.es["weight"] = weights
+        if hasattr(g, "community_leiden"):
+            ig.set_random_number_generator(random.Random(seed))
+            part = g.community_leiden(objective_function="modularity", weights="weight", resolution=resolution,
+                                      n_iterations=n_iterations)
+            return np.asarray(part.membership)
         import leidenalg
 
-        g = ig.Graph(n=n, edges=edges.tolist(), directed=False)
-        g.es["weight"] = weights.tolist()
         part = leidenalg.find_partition(g, leidenalg.RBConfigurationVertexPartition, weights="weight",
-                                        resolution_parameter=resolution, seed=seed, n_iterations=-1)
+                                        resolution_parameter=resolution, seed=seed, n_iterations=n_iterations)
         return np.asarray(part.membership)
     except ImportError:
         log.warning("leidenalg/igraph missing: falling back to Louvain (networkx)")

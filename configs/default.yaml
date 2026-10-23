@@ -141,6 +141,7 @@ cluster:
   l1_method: leiden           # leiden | kmeans
   l1_k: 40
   l1_resolution: 0.3
+  leiden_iterations: 2         # igraph Leiden refinement passes (-1 = until stable; much slower)
   knn: 30
   l2_resolutions: [0.2, 0.4, 0.6, 0.8, 1.0, 1.5, 2.0]
   l2_min_cells: 200

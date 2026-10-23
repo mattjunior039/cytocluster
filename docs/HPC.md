@@ -36,7 +36,7 @@ tail -n 40 logs/setup_env_*.out    # expect "faiss + torch coexist ok", "HF user
 | 6 | `submit_pipeline.sh ssl -o run.tag=v1` | GPU, days | Embed with CytoFM, curate about 2M cells, continue DINO+iBOT. Exports `ssl/run/best_backbone.safetensors` |
 | 7 | `submit_pipeline.sh bench -o run.tag=v1 -o encoders.benchmark=[cytofm] -o ...` | GPU | Compare the adapted CytoFM (`-o embed.checkpoint=.../best_backbone.safetensors`) with the stage-3 winner |
 | 8 | `submit_pipeline.sh cluster -o run.tag=v1 -o embed.encoder=<best> [-o embed.checkpoint=...]` | mixed | Embed, batch correction, L1/L2 clusters, rare scores, CONCH names, review bundle |
-| 8b | `submit_pipeline.sh post -o run.tag=v1 -o embed.encoder=<best>` | CPU+1 GPU | Same as 8 without re-embedding (re-cluster after changing `batch`/`cluster` settings) |
+| 8b | `submit_pipeline.sh post -o run.tag=v1 -o embed.encoder=<best>` | CPU+1 GPU | Same as 8 without re-embedding (re-cluster after changing `batch`/`cluster` settings). `recluster` also skips batch |
 | 9 | `cytocluster review-serve -o run.tag=v1` | interactive node | Pathologist review (see below) |
 | 10 | `cytocluster propagate -o run.tag=v1` | CPU | Labels for all cells, plus suspected label errors |
 
