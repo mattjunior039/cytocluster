@@ -276,3 +276,14 @@ def test_render_overlay(tmp_path):
 
     a = np.asarray(Image.open(tmp_path / "o.png"))
     assert a.shape == (256, 256, 3) and (a[..., 0] == 230).any() and (a[..., 1] == 200).any()
+
+
+def test_evaluate_slide_box_gt():
+    from cytocluster.detect.evaluate import evaluate_slide
+
+    gt = pd.DataFrame({"wkt": ["POLYGON((0 0,100 0,100 100,0 100,0 0))"]})
+    # a diamond inscribed in the box: polygon IoU 0.5, box IoU 1.0
+    pred = pd.DataFrame({"wkt": ["POLYGON((50 0,100 50,50 100,0 50,50 0))"]})
+    r = evaluate_slide(pred, gt, iou_thrs=(0.7,))
+    assert r["box_iou"] and r["recall@0.7"] == 1.0
+    assert evaluate_slide(pred, gt, iou_thrs=(0.7,), box_mode="poly")["recall@0.7"] == 0.0

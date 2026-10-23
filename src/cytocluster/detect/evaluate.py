@@ -1,7 +1,9 @@
 """Detector evaluation against partial ground-truth polygons (cx_20260513 QuPath annotations).
 
-GT is partial (only some cells annotated), so precision is computed only inside the annotated area
-(union of buffered GT polygons); recall is computed over all GT cells.
+GT is partial (only squamous cells, and not every one), so precision is computed only inside the annotated area
+(union of buffered GT polygons) and is a lower bound: unannotated inflammatory cells count as false positives.
+cx_20260513 ``squamous`` GT are axis-aligned boxes; when GT is rectangular, predictions are compared by their
+bounding boxes (a cell outline vs its box has IoU well below 1 even when perfect).
 """
 
 from __future__ import annotations
@@ -38,12 +40,21 @@ def match(pred_polys: list, gt_polys: list, iou_thr: float = 0.5) -> tuple[np.nd
     return gt_match, gt_iou, pred_used
 
 
-def evaluate_slide(pred: pd.DataFrame, gt: pd.DataFrame, iou_thrs=(0.3, 0.5), region_buffer_px: float = 200.0) -> dict:
+def _is_box(g, tol: float = 0.02) -> bool:
+    return g.area > 0 and abs(g.envelope.area - g.area) / g.area < tol
+
+
+def evaluate_slide(pred: pd.DataFrame, gt: pd.DataFrame, iou_thrs=(0.3, 0.5), region_buffer_px: float = 200.0,
+                   box_mode: str = "auto") -> dict:
+    """box_mode: "auto" compares bounding boxes when >=90% of GT polygons are boxes; "box" / "poly" force it."""
     pp = [_wkt.loads(w) for w in pred.wkt] if len(pred) else []
     gp = [_wkt.loads(w) for w in gt.wkt]
+    use_box = box_mode == "box" or (box_mode == "auto" and gp and np.mean([_is_box(g) for g in gp]) >= 0.9)
+    if use_box:
+        pp = [p.envelope for p in pp]
     region = unary_union([g.buffer(region_buffer_px) for g in gp]) if gp else None
     in_region = [p for p in pp if region is not None and region.contains(p.centroid)]
-    out = {"n_gt": len(gp), "n_pred_in_region": len(in_region)}
+    out = {"n_gt": len(gp), "n_pred_in_region": len(in_region), "box_iou": bool(use_box)}
     for thr in iou_thrs:
         gm, giou, used = match(in_region, gp, thr)
         tp = int((gm >= 0).sum())

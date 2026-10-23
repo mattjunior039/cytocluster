@@ -38,7 +38,9 @@ qc:
   focus_min: 15.0             # variance-of-Laplacian threshold (on 1 µm/px tile preview); below = blurry
 
 detect:
-  backend: yolo               # yolo | cellpose | ensemble
+  # yolo | cellpose | ensemble. Pilot detect-eval: the internal YOLO (trained on squamous cells) misses small
+  # high-N:C / crowded abnormal cells and all inflammatory cells, which clustering + rare-cell discovery need.
+  backend: ensemble
   target_mpp: 0.25            # 40x
   tile_px: 1024
   min_tile_fg: 0.0            # any stained thumbnail pixel keeps a tile (don't lose isolated cells)
