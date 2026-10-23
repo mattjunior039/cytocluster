@@ -1,0 +1,171 @@
+# CytoCluster default configuration.
+# Override any key on the CLI:  cytocluster <cmd> -o cluster.l1_k=48 -o run.tag=dev
+# `${root}` resolves to the Matthew_Flowerhill folder (auto-detected: /dartfs on HPC, /Volumes on the Mac).
+
+run:
+  tag: dev                    # namespace for all outputs of a run
+  seed: 0
+  device: auto                # auto | cuda | mps | cpu
+  num_workers: 8
+
+paths:
+  root: auto                  # auto-detected; or set explicitly
+  project: ${paths.root}/cytocluster
+  outputs: ${paths.project}/outputs/${run.tag}
+  slide_dirs:                 # scanned (non-recursively into symlinks) for *.svs
+    - ${paths.root}/Pipeline_New/wsi_data_svs
+  slide_exclude_globs:
+    - "*/mnt/*"               # physical duplicate copy of the 189 slides
+  pseudonym_key: ${paths.project}/secure/slide_pseudonyms.csv   # slide_name <-> slide_uid (never commit)
+  geojson_dirs:
+    - ${paths.root}/Pipeline_New/data/external_links/geojson_annots
+  gt_mask_geojson_dirs:
+    - ${paths.root}/cx_20260513/annotations/qu
+  public_pngs: ${paths.root}/Pipeline_New/clean_data_pngs   # RIVA/SIPaKMeD/Herlev/Honduras 512px crops (~0.25 mpp unknown)
+  models: ${paths.project}/models
+  cytofm_weights: ${paths.root}/Pipeline_New/models/cytofm/cytofm_weights.pth
+  yolo_weights: ${paths.root}/Pipeline_New/runs/segment/runs/yolo_cv/yolo_seg_cv_fold2/weights/best.pt
+
+slides:
+  limit: null                 # process only the first N slides (dev)
+  include: null               # optional list of slide_uids
+
+qc:
+  thumb_mpp: 16.0             # resolution of the tissue/cellularity thumbnail
+  tile_um: 256.0              # QC + detection tile size in microns (1024 px at 0.25 mpp)
+  min_foreground_frac: 0.05
+  focus_min: 15.0             # variance-of-Laplacian threshold (on 1 µm/px tile preview); below = blurry
+
+detect:
+  backend: yolo               # yolo | cellpose | ensemble
+  target_mpp: 0.25            # 40x
+  tile_px: 1024
+  min_tile_fg: 0.0            # any stained thumbnail pixel keeps a tile (don't lose isolated cells)
+  overlap_px: 256             # >= largest single-cell diameter (superficial squames ~60 µm = 240 px)
+  batch_size: 8
+  yolo:
+    conf: 0.15
+    iou: 0.5
+    imgsz: 1024
+  cellpose:
+    model: cyto3
+    diameter_um: 30.0
+    nucleus_model: nuclei
+    nucleus_diameter_um: 9.0
+    run_mpp: 0.5              # cellpose runs at 0.5 µm/px (2x faster, diameter ~60 px)
+    flow_threshold: 0.4
+    cellprob_threshold: 0.0
+  dedupe_iou: 0.3
+  min_area_um2: 20.0
+  max_area_um2: 20000.0
+  group_area_um2: 6000.0      # larger objects are flagged as groups/sheets
+  small_area_um2: 60.0        # smaller objects flagged as small (lymphocytes, organisms, debris)
+
+crops:
+  # Stored crops: 96 µm at 336 px (0.2857 µm/px). Encoders centre-crop a smaller FOV (embed.fov_um) at load time,
+  # so FOV can be benchmarked without re-reading slides. Cells are never rescaled to their bbox.
+  fov_um: 96.0
+  out_px: 336
+  group_fov_um: 192.0         # additional low-mag context crop for groups/sheets
+  jpeg_quality: 92
+  shard_size: 5000
+  save_mask: true
+
+morph:
+  enabled: true
+
+encoders:
+  # Candidate encoders for the benchmark; see cytocluster/encoders/registry.py
+  benchmark: [cytofm, uni2h, virchow2, conch, phikon_v2, h_optimus_0, dinov2_l, resnet50]
+  default: cytofm
+  pooling: [cls, mean, cls_mean, last4]
+  tta: rot4                   # none | rot4 | rot4flip
+
+embed:
+  encoder: cytofm
+  name: null                  # output folder under outputs/embed (default: <encoder> or <encoder>-adapted)
+  checkpoint: null            # path to an SSL-adapted backbone (overrides the encoder's base weights)
+  pooling: cls_mean
+  fov_um: 64.0                # physical FOV fed to the encoder (centre-cropped from the stored crop)
+  batch_size: 256
+  fp16: true
+
+bench:
+  fovs_um: [48.0, 64.0, 96.0]
+  knn_k: [10, 20, 100, 200]
+  knn_t: 0.07
+  cluster_k: [8, 16, 32]
+  label_sets: [geojson, sipakmed, herlev, riva]
+  public_per_class: 400       # max public crops per class used in the benchmark
+
+ssl:
+  init: cytofm
+  out_dim: 8192
+  patch_out_dim: 8192
+  global_crop_px: 224
+  local_crop_px: 96
+  global_scale: [0.4, 1.0]    # cell-centred: keep the cell in view
+  local_scale: [0.08, 0.4]
+  n_local: 8
+  mim_ratio: [0.1, 0.5]
+  lr: 5.0e-5                  # continued pretraining -> small LR
+  min_lr: 1.0e-6
+  weight_decay: [0.04, 0.2]
+  warmup_steps: 2000
+  total_steps: 60000
+  batch_size: 128
+  teacher_momentum: [0.996, 1.0]
+  teacher_temp: 0.07          # CytoFM finished its 0.04->0.07 warm-up; continue at 0.07
+  student_temp: 0.1
+  koleo_weight: 0.1
+  freeze_last_layer_steps: 1000
+  layer_decay: 0.75
+  eval_every: 2000
+  ckpt_every: 1000
+  early_stop_patience: 5
+  curated_size: 2000000       # cells selected by balanced hierarchical k-means for SSL
+
+batch:
+  method: auto                # auto | none | center | harmony
+  key: scan_batch             # slide_uid | scan_batch
+  pca_dim: 128
+
+cluster:
+  subsample: 1000000
+  stratify_by: slide_uid
+  max_per_slide: 20000
+  l1_method: leiden           # leiden | kmeans
+  l1_k: 40
+  l1_resolution: 0.3
+  knn: 30
+  l2_resolutions: [0.2, 0.4, 0.6, 0.8, 1.0, 1.5, 2.0]
+  l2_min_cells: 200
+  bootstrap: 10
+  bootstrap_frac: 0.8
+  min_cluster_size: 30
+  stability_target: 0.75
+  backend: auto               # auto | cpu | gpu (RAPIDS)
+
+rare:
+  methods: [knn_dist, lof, iforest, morph]
+  knn: 20
+  top_frac: 0.002
+  min_l1_size: 200
+
+review:
+  host: 127.0.0.1
+  port: 8765
+  exemplars_typical: 12
+  exemplars_boundary: 6
+  purity_sample: 30          # uniform random cells per cluster (unbiased purity estimate)
+  purity_accept_lower: 0.80   # accept cluster label if Wilson 95% lower bound >= 0.80 (i.e. >=29/30 agree)
+  purity_reject_upper: 0.60   # propose split if upper bound < 0.60; otherwise sample another batch
+  db: ${paths.outputs}/review/review.sqlite
+
+propagate:
+  knn: 15
+  alpha: 0.9
+  min_confidence: 0.6
+
+naming:
+  conch_prompts: configs/taxonomy.yaml

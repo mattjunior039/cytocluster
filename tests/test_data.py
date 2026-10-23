@@ -1,0 +1,169 @@
+import json
+import tarfile
+
+import numpy as np
+import pandas as pd
+import pytest
+from shapely.geometry import Polygon, box
+
+from cytocluster.config import load_config
+from cytocluster.review.stats import n_for_lower_bound, purity_decision, wilson_interval
+
+
+def test_config_overrides(tmp_path):
+    cfg = load_config(None, [f"paths.root={tmp_path}", "run.tag=x", "cluster.l1_k=7"])
+    assert cfg.paths.outputs == f"{tmp_path}/cytocluster/outputs/x"
+    assert cfg.cluster.l1_k == 7
+    assert cfg.review.db.endswith("outputs/x/review/review.sqlite")
+
+
+def test_wilson_and_purity_rule():
+    lo, hi = wilson_interval(30, 30)
+    assert 0.88 < lo < 0.9 and hi == pytest.approx(1.0)
+    assert purity_decision(29, 30, 0.80, 0.60) == "accept"
+    assert purity_decision(27, 30, 0.80, 0.60) == "more"
+    assert purity_decision(10, 30, 0.80, 0.60) == "split"
+    assert wilson_interval(0, 0) == (0.0, 1.0)
+    n = n_for_lower_bound(0.97, 0.80)
+    assert n is not None and n <= 30
+
+
+# ------------------------------------------------------------------ io
+def test_public_name_parsing():
+    from cytocluster.io.public import parse_name
+
+    r = parse_name("RIVA_LSIL_HSIL_12_3_a1_k2.png")
+    assert r["source"] == "riva" and r["label_raw"] == "lsil" and r["group"] == "12_3"
+    s = parse_name("SIPaKMeD_Koilocytotic_012_cyt03.png")
+    assert s["source"] == "sipakmed" and s["label_raw"] == "koilocytotic" and s["group"] == "012"
+    h = parse_name("Herlev_superficiel_squameous_153958396-153958427-001_train.png")
+    assert h["source"] == "herlev" and h["label_raw"] == "superficial_squameous" and h["split"] == "train"
+    o = parse_name("Honduras_ASC-US_1234__tx10_ty20_cell005_c0.87.png")
+    assert o["source"] == "honduras" and o["label_raw"] == "asc_us" and o["model_conf"] == pytest.approx(0.87)
+    assert parse_name("readme.txt") is None
+
+
+def test_index_public(tmp_path):
+    from cytocluster.io.public import index_public
+
+    for n in ["SIPaKMeD_Dyskeratotic_001_cyt01.png", "SIPaKMeD_Parabasal_002_cyt01.png", "junk.png"]:
+        (tmp_path / n).write_bytes(b"x")
+    df = index_public(tmp_path)
+    assert sorted(df.label_raw) == ["dyskeratotic", "parabasal"]
+
+
+def test_geojson_and_harmonise(tmp_path):
+    import yaml
+
+    from cytocluster.io.labels import harmonise, load_label_dirs
+
+    feats = [{"type": "Feature", "geometry": box(100, 100, 140, 140).__geo_interface__,
+              "properties": {"classification": {"name": "Atypical"}}},
+             {"type": "Feature", "geometry": box(0, 0, 5000, 5000).__geo_interface__,
+              "properties": {"classification": {"name": "Benign"}}}]
+    (tmp_path / "slideA.geojson").write_text(json.dumps({"type": "FeatureCollection", "features": feats}))
+    df = load_label_dirs([str(tmp_path)], "geojson", mpp=0.25)
+    assert len(df) == 2 and df.slide_name.iloc[0] == "slideA"
+    assert df.is_region.tolist() == [False, True]          # 1250 µm square is a region, not a cell
+    tax = yaml.safe_load(open("configs/taxonomy.yaml"))
+    lab = harmonise(df, tax, "geojson")
+    assert lab.notna().any()
+
+
+def test_manifest_dedupe_and_pseudonyms(tmp_path):
+    from cytocluster.io.slides import build_manifest
+
+    d = tmp_path / "slides"
+    (d / "mnt").mkdir(parents=True)
+    (d / "a.svs").write_bytes(b"A" * 5000)
+    (d / "b.svs").write_bytes(b"B" * 5000)
+    (d / "a_copy.svs").write_bytes(b"A" * 5000)          # byte-identical duplicate
+    (d / "mnt" / "c.svs").write_bytes(b"C" * 10)          # excluded by glob
+    key = tmp_path / "secure" / "key.csv"
+    m = build_manifest([str(d)], ["*/mnt/*"], str(key), with_metadata=False)
+    assert len(m) == 2 and set(m.slide_name) <= {"a", "a_copy", "b"}
+    assert m.slide_uid.str.match(r"^S[0-9a-f]{8}$").all()
+    assert (key.stat().st_mode & 0o777) == 0o600
+    m2 = build_manifest([str(d)], ["*/mnt/*"], str(key), with_metadata=False)
+    assert dict(zip(m.slide_name, m.slide_uid)) == dict(zip(m2.slide_name, m2.slide_uid))  # stable
+
+
+# ------------------------------------------------------------------ geometry / detection
+def test_polygon_nms():
+    from cytocluster.detect.geometry import polygon_nms
+
+    polys = [box(0, 0, 10, 10), box(1, 1, 11, 11), box(50, 50, 60, 60), box(2, 2, 5, 5)]
+    keep = set(polygon_nms(polys, np.array([0.9, 0.8, 0.7, 0.5]), 0.3).tolist())
+    assert keep == {0, 2}                                # 1 by IoU, 3 by containment
+
+
+def test_mask_to_polygon():
+    from cytocluster.detect.geometry import instance_masks_to_polygons
+
+    lab = np.zeros((50, 50), int)
+    lab[5:20, 5:20] = 1
+    lab[30:45, 30:40] = 2
+    polys = instance_masks_to_polygons(lab)
+    assert len(polys) == 2
+    assert abs(polys[0][1].area - 225) < 40
+
+
+def test_detect_slide_and_eval(synthetic, cfg):
+    from conftest import ThresholdBackend
+
+    from cytocluster.detect.evaluate import evaluate_slide
+    from cytocluster.detect.run import detect_slide
+
+    slide, truth = synthetic
+    cells = detect_slide(slide, "Stest0001", [ThresholdBackend()], cfg)
+    # every synthetic cell found exactly once despite tile overlap
+    assert abs(len(cells) - len(truth)) <= 3
+    assert cells.cell_id.is_unique
+    gt = pd.DataFrame({"wkt": [Polygon(np.c_[c["cx"] + c["r"] * np.cos(t), c["cy"] + c["r"] * np.sin(t)]).wkt
+                               for c in truth for t in [np.linspace(0, 2 * np.pi, 40)]]})
+    res = evaluate_slide(cells, gt)
+    assert res["recall@0.5"] > 0.85 and res["centroid_recall"] > 0.9
+
+
+# ------------------------------------------------------------------ crops + morph
+def test_crop_store_roundtrip(synthetic, cfg, tmp_path):
+    from conftest import ThresholdBackend
+
+    from cytocluster.detect.run import detect_slide
+    from cytocluster.morph.features import FEATURES, features_for_index
+    from cytocluster.store.crops import CropReader, write_slide_crops
+
+    slide, _ = synthetic
+    cells = detect_slide(slide, "Stest0001", [ThresholdBackend()], cfg).head(30)
+    cells.loc[cells.index[0], "is_group"] = True
+    idx = write_slide_crops(slide, cells, tmp_path / "crops", cfg, prefix="Stest0001")
+    assert len(idx) == 30 and idx.shard.nunique() == 2      # shard_size=25
+    for shard in idx.shard.unique():                         # valid tar files
+        with tarfile.open(tmp_path / "crops" / shard) as tf:
+            assert len(tf.getnames()) >= 25 or shard.endswith("1.tar")
+    rd = CropReader(idx)
+    r = idx.iloc[0]
+    img = rd.get(r, "jpg")
+    assert img.shape == (cfg.crops.out_px, cfg.crops.out_px, 3)
+    m = rd.get(r, "mask.png")
+    assert m.shape == img.shape[:2] and m.max() > 0 and m[m.shape[0] // 2, m.shape[1] // 2] > 0
+    assert rd.get(r, "ctx.jpg") is not None
+    feats = features_for_index(rd, idx.head(10), float(idx.crop_mpp.iloc[0]))
+    assert list(feats.columns) == ["cell_id", *FEATURES]
+    assert (feats.cell_area_um2 > 100).all() and feats.nc_ratio.between(0, 1).all()
+
+
+def test_morph_separates_types(synthetic, cfg, tmp_path):
+    """Type B (small cell, big nucleus) must have a higher N/C ratio than type A."""
+    from conftest import ThresholdBackend
+
+    from cytocluster.detect.run import detect_slide
+    from cytocluster.morph.features import features_for_index
+    from cytocluster.store.crops import CropReader, write_slide_crops
+
+    slide, _ = synthetic
+    cells = detect_slide(slide, "Stest0001", [ThresholdBackend()], cfg)
+    idx = write_slide_crops(slide, cells, tmp_path / "c", cfg, prefix="S")
+    f = features_for_index(CropReader(idx), idx, float(idx.crop_mpp.iloc[0])).merge(cells[["cell_id", "area_um2"]])
+    big = f.area_um2 > f.area_um2.median()
+    assert f.loc[~big, "nc_ratio"].median() > 2 * f.loc[big, "nc_ratio"].median()

@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CytoCluster review</title>
+<style>
+  :root { --bg:#fafafa; --fg:#222; --mut:#777; --acc:#2563eb; --ok:#16a34a; --warn:#d97706; --bad:#dc2626; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.4 -apple-system, Segoe UI, Roboto, sans-serif; color:var(--fg); background:var(--bg); display:flex; height:100vh; }
+  #side { width:330px; border-right:1px solid #ddd; overflow:auto; background:#fff; }
+  #side header { padding:10px; border-bottom:1px solid #eee; position:sticky; top:0; background:#fff; }
+  #main { flex:1; overflow:auto; padding:16px 22px; }
+  .cl { padding:6px 10px; border-bottom:1px solid #f0f0f0; cursor:pointer; }
+  .cl:hover { background:#f4f7ff; } .cl.sel { background:#e8efff; }
+  .cl .meta { color:var(--mut); font-size:12px; }
+  .pill { display:inline-block; padding:0 6px; border-radius:9px; font-size:11px; margin-left:4px; background:#eee; }
+  .accepted { background:#dcfce7; color:#166534; } .proposed { background:#fef3c7; color:#92400e; }
+  .mixed,.junk { background:#fee2e2; color:#991b1b; }
+  .grid { display:flex; flex-wrap:wrap; gap:6px; margin:6px 0 14px; }
+  .grid img { width:150px; height:150px; border:3px solid transparent; border-radius:4px; cursor:pointer; background:#eee; }
+  .grid img.off { border-color:var(--bad); opacity:.6; }
+  h2 { margin:4px 0; } h3 { margin:14px 0 4px; font-size:14px; text-transform:uppercase; color:var(--mut); }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  button { padding:5px 10px; border:1px solid #ccc; background:#fff; border-radius:4px; cursor:pointer; }
+  button.primary { background:var(--acc); color:#fff; border-color:var(--acc); }
+  select, input { padding:4px; }
+  table.kv td { padding:1px 10px 1px 0; } .mut { color:var(--mut); }
+  #toast { position:fixed; bottom:12px; right:12px; background:#111; color:#fff; padding:8px 12px; border-radius:6px; display:none; }
+  .tabs button.on { background:#222; color:#fff; }
+</style>
+</head>
+<body>
+<div id="side">
+  <header>
+    <div class="row"><b>CytoCluster</b>
+      <span class="tabs"><button id="t-l1" class="on" onclick="setLevel('l1')">L1</button><button id="t-l2" onclick="setLevel('l2')">L2</button><button id="t-rare" onclick="showRare()">Rare</button></span>
+    </div>
+    <div class="row" style="margin-top:6px">Reviewer <input id="who" size="10" placeholder="initials"></div>
+    <div id="prog" class="mut" style="margin-top:6px"></div>
+  </header>
+  <div id="list"></div>
+</div>
+<div id="main"><p class="mut">Select a cluster on the left. Click images in the purity batch that do <b>not</b> match the proposed label, then submit.</p></div>
+<div id="toast"></div>
+<script>
+let level = 'l1', taxonomy = [], current = null, batch = [], off = new Set();
+const $ = s => document.querySelector(s);
+const who = $('#who'); who.value = localStorage.getItem('who') || ''; who.onchange = () => localStorage.setItem('who', who.value);
+const H = () => ({'Content-Type':'application/json','X-Reviewer': who.value || 'anon'});
+const api = (u, o={}) => fetch(u, {headers:H(), ...o}).then(r => { if(!r.ok) return r.text().then(t => {throw new Error(t)}); return r.json(); });
+const post = (u, body) => api(u, {method:'POST', body:JSON.stringify(body)});
+const toast = m => { const t=$('#toast'); t.textContent=m; t.style.display='block'; setTimeout(()=>t.style.display='none', 2500); };
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const img = (id, cls='') => `<img src="/img/${encodeURIComponent(id)}.jpg" data-id="${esc(id)}" class="${cls}" loading="lazy" title="${esc(id)}">`;
+
+async function loadTaxonomy(){ taxonomy = (await api('/api/taxonomy')).classes; }
+async function progress(){ const p = await api('/api/progress'); $('#prog').textContent = `accepted L1 ${p.accepted.l1||0}/${p.clusters.l1||0} · L2 ${p.accepted.l2||0}/${p.clusters.l2||0} · cells covered ${p.cells_in_accepted_l2.toLocaleString()}`; }
+function setLevel(l){ level=l; for (const t of ['l1','l2','rare']) $('#t-'+t).classList.toggle('on', t===l); loadList(); }
+async function loadList(){
+  const cs = await api('/api/clusters?level='+level);
+  $('#list').innerHTML = cs.map(c => `<div class="cl ${current===c.cluster?'sel':''}" onclick="openCluster('${esc(c.cluster)}')">
+    <b>${esc(c.cluster)}</b> ${c.status?`<span class="pill ${esc(c.status)}">${esc(c.label||c.status)}</span>`:''}
+    ${c.flag_single_slide?'<span class="pill mixed" title="&gt;50% from one slide">1-slide</span>':''}${c.flag_unstable?'<span class="pill proposed">unstable</span>':''}
+    <div class="meta">${c.size.toLocaleString()} cells · ${c.n_slides} slides · ${esc(c.signature||'')}</div>
+    ${c.name1?`<div class="meta">suggest: ${esc(c.name1)} (${(c.p1*100).toFixed(0)}%)</div>`:''}</div>`).join('');
+  progress();
+}
+async function openCluster(id){
+  current = id; const d = await api('/api/cluster/'+encodeURIComponent(id)); loadList();
+  const opts = taxonomy.map(t => `<option ${d.purity.label===t.id?'selected':''}>${esc(t.id)}</option>`).join('');
+  const sug = [1,2,3].filter(i => d['name'+i]).map(i => `${esc(d['name'+i])} ${(d['p'+i]*100).toFixed(0)}%`).join(' · ');
+  const morph = Object.keys(d).filter(k => k.startsWith('med_')).map(k => `<tr><td>${esc(k.slice(4))}</td><td>${(+d[k]).toFixed(2)}</td><td class="mut">z ${(+d['z_'+k.slice(4)]).toFixed(1)}</td></tr>`).join('');
+  const ex = k => (d.exemplars[k]||[]).map(c => img(c)).join('');
+  $('#main').innerHTML = `
+    <h2>${esc(id)} <span class="mut" style="font-size:14px">${d.size.toLocaleString()} cells · ${d.n_slides} slides · slide entropy ${(+d.slide_entropy).toFixed(2)}${d.jaccard!=null?` · stability ${(+d.jaccard).toFixed(2)}`:''}</span></h2>
+    <div class="mut">${esc(d.signature)}${sug?` &nbsp;|&nbsp; CONCH suggests: ${sug}`:''}${d.proxy_counts?` &nbsp;|&nbsp; proxy labels: ${esc(d.proxy_counts)}`:''}</div>
+    <h3>Typical</h3><div class="grid">${ex('typical')}</div>
+    <h3>Boundary (closest to other clusters)</h3><div class="grid">${ex('boundary')}</div>
+    <h3>Outliers</h3><div class="grid">${ex('outlier')}</div>
+    <h3>Label</h3>
+    <div class="row"><select id="lab">${opts}</select>
+      <input id="newcls" placeholder="new class…" size="14"><button onclick="addClass()">add</button>
+      <input id="note" placeholder="note" size="28">
+      <button class="primary" onclick="setLabel('proposed')">Propose label</button>
+      <button onclick="setLabel('mixed')">Mixed → split</button><button onclick="setLabel('junk')">Debris/artifact</button>
+      <button onclick="setLabel('skip')">Skip</button></div>
+    <h3>Purity check ${d.purity.label?`for “${esc(d.purity.label)}”`:''}</h3>
+    <div id="pur"></div>
+    ${d.neighbours?`<h3>Nearest clusters</h3><div class="row">${d.neighbours.map(n => `<button onclick="openCluster('${esc(n.neighbour)}')">${esc(n.neighbour)} (${n.cos_sim.toFixed(2)})</button> <button title="flag merge" onclick="flagMerge('${esc(n.neighbour)}')">⇄ merge?</button>`).join(' ')}</div>`:''}
+    ${d.children?`<h3>Sub-clusters</h3><div class="row">${d.children.map(c => `<button onclick="openCluster('${esc(c)}')">${esc(c)}</button>`).join(' ')}</div>`:''}
+    <h3>Morphometrics (median)</h3><table class="kv">${morph}</table>`;
+  renderPurity(d.purity);
+}
+function renderPurity(p){
+  const el = $('#pur'); if (!el) return;
+  if (!p.label) { el.innerHTML = '<span class="mut">Propose a label first.</span>'; return; }
+  const ci = p.n ? `${p.agree}/${p.n} agree · 95% CI [${(p.lower*100).toFixed(0)}%, ${(p.upper*100).toFixed(0)}%] → <b>${p.decision}</b>` : 'no votes yet';
+  el.innerHTML = `<div>${ci}</div><div class="row"><button onclick="getBatch()">Load random batch</button><button class="primary" onclick="submitBatch()">Submit batch</button></div><div class="grid" id="batch"></div>`;
+}
+async function getBatch(){
+  const r = await api(`/api/cluster/${encodeURIComponent(current)}/purity_batch`); batch = r.cells; off = new Set();
+  $('#batch').innerHTML = batch.map(c => img(c)).join('') || '<span class="mut">pool exhausted</span>';
+  $('#batch').querySelectorAll('img').forEach(i => i.onclick = () => { const id=i.dataset.id; off.has(id)?off.delete(id):off.add(id); i.classList.toggle('off'); });
+}
+async function submitBatch(){
+  if (!batch.length) return toast('load a batch first');
+  const p = await post(`/api/cluster/${encodeURIComponent(current)}/purity`, {cells:batch, disagree:[...off]});
+  batch=[]; renderPurity(p); toast('decision: '+p.decision); loadList();
+}
+async function setLabel(status){
+  const p = await post(`/api/cluster/${encodeURIComponent(current)}/label`, {label: status==='proposed'?$('#lab').value:status, status, note:$('#note').value});
+  renderPurity(p); toast('saved'); loadList();
+}
+async function addClass(){ const v=$('#newcls').value.trim(); if(!v) return; await post('/api/taxonomy',{id:v}); await loadTaxonomy(); openCluster(current); }
+async function flagMerge(t){ await post(`/api/cluster/${encodeURIComponent(current)}/flag`, {kind:'merge', target:t}); toast('merge flagged'); }
+async function showRare(){
+  level='rare'; for (const t of ['l1','l2','rare']) $('#t-'+t).classList.toggle('on', t==='rare');
+  const r = await api('/api/rare?n=120');
+  const opts = taxonomy.map(t => `<option>${esc(t.id)}</option>`).join('');
+  $('#list').innerHTML = `<div class="cl mut">${r.total} unreviewed rare candidates</div>`;
+  $('#main').innerHTML = `<h2>Rare-cell candidates</h2><p class="mut">Click a cell to select, choose a label, apply. Ranked by outlier score within its cluster.</p>
+    <div class="row"><select id="rlab">${opts}</select><button class="primary" onclick="labelRare()">Apply to selected</button></div>
+    <div class="grid" id="rare">${r.cells.map(c => img(c.cell_id)).join('')}</div>`;
+  off = new Set(); $('#rare').querySelectorAll('img').forEach(i => i.onclick = () => { const id=i.dataset.id; off.has(id)?off.delete(id):off.add(id); i.classList.toggle('off'); });
+}
+async function labelRare(){ const l=$('#rlab').value; for (const id of off) await post(`/api/cell/${encodeURIComponent(id)}/label`, {label:l, context:'rare'}); toast(`labelled ${off.size}`); showRare(); }
+loadTaxonomy().then(loadList);
+</script>
+</body>
+</html>

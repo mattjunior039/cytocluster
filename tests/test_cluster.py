@@ -1,0 +1,160 @@
+import numpy as np
+import pandas as pd
+import pytest
+from sklearn.metrics import adjusted_rand_score
+
+from cytocluster.utils.common import l2norm
+
+
+def test_knn_excludes_self(blobs):
+    from cytocluster.cluster.graph import knn
+
+    X, _ = blobs
+    idx, sim = knn(l2norm(X), 5)
+    assert idx.shape == (len(X), 5)
+    assert not (idx == np.arange(len(X))[:, None]).any()
+    assert (np.diff(sim, axis=1) <= 1e-5).all()
+
+
+def test_leiden_and_kmeans_recover_blobs(blobs):
+    from cytocluster.cluster.graph import kmeans, knn, leiden
+
+    X, y = blobs
+    Xn = l2norm(X)
+    idx, sim = knn(Xn, 15)
+    assert adjusted_rand_score(y, leiden(idx, sim, 0.5)) > 0.9
+    assert adjusted_rand_score(y, kmeans(Xn, 4)[0]) > 0.9
+
+
+def test_fit_hierarchy_and_assign(blobs, cfg):
+    from cytocluster.cluster.hier import assign_all, fit_hierarchy
+
+    X, y = blobs
+    Z = l2norm(X)
+    cfg.cluster.l1_k = 4
+    cells, stab, sweep = fit_hierarchy(Z, cfg)
+    assert {"l1", "res", "k", "ari"} <= set(sweep.columns)
+    assert adjusted_rand_score(y, cells.l1) > 0.9
+    assert cells.l2.str.match(r"^C\d\d\.\d\d$").all()
+    assert (cells.l2.str.split(".").str[0] == cells.l1).all()
+    assert {"level", "cluster", "jaccard"} <= set(stab.columns)
+    a = assign_all(Z[::2], cells.iloc[::2].reset_index(drop=True), Z, k=10)
+    assert (a.l1.to_numpy()[::2] == cells.l1.to_numpy()[::2]).mean() > 0.98
+    assert a.assign_conf.between(0, 1).all()
+
+
+def test_stratified_subsample():
+    from cytocluster.cluster.hier import stratified_subsample
+
+    meta = pd.DataFrame({"slide_uid": ["a"] * 1000 + ["b"] * 50})
+    s = stratified_subsample(meta, 200, max_per=100)
+    assert len(s) == 200 and (meta.slide_uid.iloc[s] == "b").sum() == 50
+
+
+def test_rare_scores_find_outliers(cfg):
+    from cytocluster.rare.score import rare_scores
+
+    rng = np.random.default_rng(0)
+    Z = rng.normal(0, 1, (400, 16)).astype(np.float32)
+    Z[:200, 0] += 10                      # two tight directional clusters (cosine space ignores norm)
+    Z[200:, 1] += 10
+    out = rng.choice(400, 8, replace=False)
+    Z[out] += rng.normal(0, 8, (8, 16))
+    l1 = np.where(np.arange(400) < 200, "C00", "C01")
+    cfg.rare.methods = ["knn_dist", "lof", "iforest"]
+    r = rare_scores(l2norm(Z), l1, None, cfg)
+    top = set(np.argsort(-r.rare_score.to_numpy())[:20])
+    assert len(top & set(out)) >= 6
+
+
+def test_label_spreading(blobs):
+    from cytocluster.propagate.labels import label_spreading
+
+    X, y = blobs
+    seeds = pd.Series([None] * len(y), dtype=object)
+    for c in range(4):
+        seeds.iloc[np.flatnonzero(y == c)[:3]] = f"t{c}"
+    pred, conf, classes = label_spreading(l2norm(X), seeds, k=10)
+    assert (pred == np.array([f"t{c}" for c in y])).mean() > 0.95
+
+
+def test_batch_center_removes_offset():
+    from cytocluster.batch.correct import choose_method, fit_batch_model
+    from cytocluster.eval.probe import slide_leakage
+
+    rng = np.random.default_rng(0)
+    y = rng.integers(0, 3, 600)
+    b = rng.integers(0, 4, 600)
+    X = rng.normal(0, 1, (3, 64))[y] * 3 + rng.normal(0, 1, (4, 64))[b] * 2 + rng.normal(0, 0.5, (600, 64))
+    bm = fit_batch_model(X, b, "center", 16)
+    assert slide_leakage(bm.transform(X, b), b)["slide_leakage"] < slide_leakage(fit_batch_model(X, b, "none", 16).transform(X, b), b)["slide_leakage"]
+    m, rows = choose_method(X, b, y.astype(str), 16, candidates=("none", "center"))
+    assert m == "center"
+
+
+def test_eval_metrics(blobs):
+    from cytocluster.eval.probe import cluster_eval, knn_eval, linear_probe
+
+    X, y = blobs
+    g = np.tile(np.arange(10), len(y) // 10)
+    assert knn_eval(X, y, g, ks=(10,))["knn10_bacc"] > 0.95
+    assert linear_probe(X, y, g, n_splits=3)["lin_bacc"] > 0.95
+    assert cluster_eval(X, y, ks=(4,))["k4_nmi"] > 0.9
+
+
+def test_simulation_cluster_beats_random(blobs):
+    from cytocluster.cluster.graph import kmeans
+    from cytocluster.eval.simulate import effort_curve
+
+    X, y = blobs
+    res = effort_curve(X, y.astype(str), lambda X_, k: kmeans(l2norm(X_), k)[0], ks=(4, 8))
+    cr = res[res.method == "cluster_review"]
+    assert (cr.final_bacc > 0.95).all()
+    assert (cr.frac_clusters_resolved == 1.0).all()
+    rnd = res[res.method != "cluster_review"]
+    assert len(rnd) and cr.views.min() < rnd.views.max()
+
+
+def test_review_selection(blobs):
+    from cytocluster.review.select import boundary_exemplars, outlier_exemplars, typical_exemplars
+
+    X, y = blobs
+    Xn = l2norm(X)
+    m = np.flatnonzero(y == 0)
+    t = typical_exemplars(Xn[m], 5)
+    assert len(t) == 5 and len(set(t)) == 5
+    b = boundary_exemplars(Xn, y, 0, 4)
+    assert set(b) <= set(m)
+    o = outlier_exemplars(Xn, m, 3)
+    assert set(o) <= set(m)
+
+
+def test_curation_balances(blobs):
+    from cytocluster.ssl.curate import curate
+
+    X, y = blobs
+    keep = np.concatenate([np.flatnonzero(y == 0), np.flatnonzero(y == 1)[:20]])  # imbalanced 150:20
+    sel = curate(l2norm(X[keep]), 60, k1=2, k2=3)
+    frac_minor = (y[keep][sel] == 1).mean()
+    assert len(sel) == 60 and frac_minor > 0.25        # minority strongly up-weighted vs 20/170
+
+
+def test_cluster_report(blobs):
+    from cytocluster.cluster.report import report_cards, signature_text
+
+    X, y = blobs
+    df = pd.DataFrame({"l1": [f"C{v:02d}" for v in y], "slide_uid": np.random.default_rng(0).choice(["a", "b"], len(y)),
+                       "nc_ratio": y * 0.1 + 0.1, "cell_area_um2": 1000 - y * 100.0})
+    cards = report_cards(df, "l1")
+    assert len(cards) == 4 and cards["size"].sum() == len(y)
+    assert "N/C" in signature_text(cards.set_index("cluster").loc["C03"]) or len(signature_text(cards.iloc[0])) > 0
+
+
+@pytest.mark.parametrize("mode", ["cls", "mean", "cls_mean", "last4"])
+def test_pool_modes(mode):
+    import torch
+
+    from cytocluster.encoders.registry import pool
+
+    f = {"cls": torch.randn(2, 8), "patch": torch.randn(2, 5, 8), "last4": torch.randn(2, 32)}
+    assert pool(f, mode).shape[0] == 2

@@ -1,0 +1,60 @@
+# Running CytoCluster on Discovery
+
+All paths are relative to `$ROOT=/dartfs/rc/nosnapshots/V/VaickusL-nb/EDIT_Interns_2026/users/Matthew_Flowerhill`. The same folder is mounted on the Mac at `/Volumes/VaickusL-nb/...`, and `cytocluster` detects whichever root exists. You can override it with `CYTOCLUSTER_ROOT`.
+
+## 0. One-time setup
+```bash
+ssh <netid>@discovery8.dartmouth.edu
+cd $ROOT/cytocluster
+bash scripts/setup_env.sh          # creates $ROOT/envs/cytocluster (py3.11, torch, faiss, leiden, openslide)
+huggingface-cli login              # token from an HF account that accepted the UNI2-h / Virchow2 / CONCH terms
+cytocluster info                   # checks paths and weights
+```
+If the GPU partition or account differs, edit `GPU=` in `slurm/submit_pipeline.sh` or `export SBATCH_ACCOUNT=...`.
+
+## 1. Order of work (recommended)
+| # | Command | Where | Purpose / decision it informs |
+|---|---|---|---|
+| 1 | `submit_pipeline.sh prep -o run.tag=pilot -o slides.limit=10` | CPU+GPU array | Manifest (dedupe and pseudonyms), QC, detection, crops, morphometrics, proxy labels |
+| 2 | `submit_pipeline.sh deteval -o run.tag=pilot` | GPU | YOLO (squamous only) vs Cellpose vs ensemble against GT polygons. Set `detect.backend` from `detect_eval/summary.csv` |
+| 3 | `submit_pipeline.sh bench -o run.tag=pilot` | GPU | Encoder × FOV × pooling. Read `bench/bench_ranking.csv`; set `embed.encoder`, `embed.fov_um` and `embed.pooling` |
+| 4 | `cytocluster simulate -o run.tag=pilot` | CPU | Effort curve: cluster review vs random labelling. Sanity check before involving the pathologist |
+| 5 | `submit_pipeline.sh prep -o run.tag=v1` | all slides | Full cohort |
+| 6 | `submit_pipeline.sh ssl -o run.tag=v1` | GPU, days | Embed with CytoFM, curate about 2M cells, continue DINO+iBOT. Exports `ssl/run/best_backbone.safetensors` |
+| 7 | `submit_pipeline.sh bench -o run.tag=v1 -o encoders.benchmark=[cytofm] -o ...` | GPU | Compare the adapted CytoFM (`-o embed.checkpoint=.../best_backbone.safetensors`) with the stage-3 winner |
+| 8 | `submit_pipeline.sh cluster -o run.tag=v1 -o embed.encoder=<best> [-o embed.checkpoint=...]` | mixed | Embed, batch correction, L1/L2 clusters, rare scores, CONCH names, review bundle |
+| 9 | `cytocluster review-serve -o run.tag=v1` | interactive node | Pathologist review (see below) |
+| 10 | `cytocluster propagate -o run.tag=v1` | CPU | Labels for all cells, plus suspected label errors |
+
+Every step writes `outputs/<tag>/_manifests/<step>_*.json`, which records the git SHA, config hash, host and SLURM IDs. Per-slide steps skip finished slides, so a failed array can simply be resubmitted. SSL resumes from `checkpoint.pt`.
+
+## 2. Resources (starting points)
+| Step | Resources | Notes |
+|---|---|---|
+| detect | 1 GPU, 48 GB | About 1–3 h per slide with the ensemble. Use `--max-tiles 20` for smoke tests |
+| embed | 1 GPU | ViT-B ≈ 2–4k crops/s; ViT-H (UNI2-h, Virchow2) ≈ 400–800/s |
+| batch, cluster, rare | CPU, 192–256 GB | FAISS HNSW for more than 200k cells; clustering runs on a 1M-cell stratified subsample |
+| ssl | 1–4 GPUs, 7 days | `sbatch --gres=gpu:4 slurm/ssl.sbatch -o run.tag=v1` uses DDP through torchrun |
+
+## 3. Review app over an SSH tunnel
+```bash
+srun -p standard --cpus-per-task=4 --mem=32G --time=8:00:00 --pty bash   # interactive node
+source slurm/common.sh && hostname && cytocluster review-serve -o run.tag=v1
+# on the laptop:
+ssh -N -L 8765:<that-hostname>:8765 <netid>@discovery8.dartmouth.edu
+open http://localhost:8765
+```
+The app binds to 127.0.0.1 only. Enter reviewer initials in the top-left box. Decisions are stored in `outputs/<tag>/review/review.sqlite`. Export them from `/api/export`.
+
+## 4. Smoke test (about 10 min, 1 slide)
+```bash
+T="-o run.tag=smoke -o slides.limit=1"
+cytocluster manifest $T && cytocluster qc $T && cytocluster detect $T --max-tiles 10 && cytocluster crops $T && cytocluster morph $T
+cytocluster embed $T && cytocluster batch $T -o batch.method=none && cytocluster cluster $T -o cluster.bootstrap=2
+cytocluster rare $T && cytocluster review-build $T
+```
+
+## 5. Troubleshooting
+- **Segfault in kNN/k-means.** torch and faiss can load clashing OpenMP runtimes. `export CYTOCLUSTER_FAISS=0` falls back to scikit-learn, which is slower but identical in function. faiss is disabled by default on macOS; enable it with `CYTOCLUSTER_FAISS=1`.
+- **Cells split at tile borders.** `detect.overlap_px` (default 256 px = 64 µm at 0.25 mpp) must be at least the largest single-cell diameter. Detections cut by an interior tile edge are flagged `truncated` and lose to whole-cell detections in NMS.
+- **Isolated cells missed.** Tile selection is recall-first (`detect.min_tile_fg: 0.0` keeps any tile with stained pixels). Raise it only if detection time is a problem.

@@ -1,0 +1,264 @@
+"""Pathologist review app (FastAPI + SQLite). Binds to localhost only; reach it from a laptop via an SSH tunnel.
+
+(No ``from __future__ import annotations`` here: FastAPI must resolve the locally imported ``Request`` type.)
+
+Workflow per cluster:
+  1. look at typical / boundary / outlier exemplars + morphometric signature + zero-shot suggestions
+  2. propose a label (taxonomy or free text), or mark mixed / split / merge-with
+  3. purity check: a uniform random batch of member cells; click the ones that do NOT match.
+     Wilson 95% CI decides accept / sample more / split.
+Every action is appended to an audit log (who, when, what).
+"""
+
+
+import io
+import json
+import os
+import sqlite3
+import time
+from pathlib import Path
+
+import pandas as pd
+import yaml
+
+from cytocluster.review.stats import purity_decision, wilson_interval
+
+STATIC = Path(__file__).parent / "static"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS cluster_label (cluster TEXT, level TEXT, label TEXT, status TEXT, note TEXT,
+    reviewer TEXT, ts REAL);
+CREATE TABLE IF NOT EXISTS purity_vote (cluster TEXT, cell_id TEXT, label TEXT, agree INTEGER, batch INTEGER,
+    reviewer TEXT, ts REAL);
+CREATE TABLE IF NOT EXISTS cell_label (cell_id TEXT, label TEXT, context TEXT, reviewer TEXT, ts REAL);
+CREATE TABLE IF NOT EXISTS flag (cluster TEXT, kind TEXT, target TEXT, note TEXT, reviewer TEXT, ts REAL);
+CREATE TABLE IF NOT EXISTS audit (ts REAL, reviewer TEXT, action TEXT, payload TEXT);
+CREATE TABLE IF NOT EXISTS custom_class (id TEXT PRIMARY KEY, note TEXT, reviewer TEXT, ts REAL);
+"""
+
+
+class Store:
+    def __init__(self, db_path: str):
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        self.path = db_path
+        with self._con() as c:
+            c.executescript(SCHEMA)
+
+    def _con(self):
+        con = sqlite3.connect(self.path, timeout=30)
+        con.row_factory = sqlite3.Row
+        return con
+
+    def exec(self, sql: str, args=(), audit: tuple[str, str, dict] | None = None):
+        with self._con() as c:
+            c.execute(sql, args)
+            if audit:
+                c.execute("INSERT INTO audit VALUES (?,?,?,?)", (time.time(), audit[0], audit[1], json.dumps(audit[2])))
+
+    def query(self, sql: str, args=()) -> list[dict]:
+        with self._con() as c:
+            return [dict(r) for r in c.execute(sql, args).fetchall()]
+
+    def df(self, table: str) -> pd.DataFrame:
+        with self._con() as c:
+            return pd.read_sql_query(f"SELECT * FROM {table}", c)  # noqa: S608 (internal table names only)
+
+
+def latest_cluster_labels(store: Store) -> pd.DataFrame:
+    df = store.df("cluster_label")
+    if df.empty:
+        return df
+    return df.sort_values("ts").groupby("cluster").tail(1)
+
+
+def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: float = 0.80,
+               reject_upper: float = 0.60, batch_n: int = 30):
+    from fastapi import Body, FastAPI, HTTPException, Request
+    from fastapi.responses import FileResponse, JSONResponse, Response
+
+    from cytocluster.store.crops import CropReader
+
+    b = Path(bundle_dir)
+    clusters = pd.read_parquet(b / "clusters.parquet")
+    exemplars = pd.read_parquet(b / "exemplars.parquet")
+    pool = pd.read_parquet(b / "purity_pool.parquet")
+    crop_index = pd.read_parquet(b / "crop_index.parquet")
+    rare = pd.read_parquet(b / "rare.parquet") if (b / "rare.parquet").exists() else pd.DataFrame()
+    neighbours = {lvl: pd.read_parquet(b / f"neighbours_{lvl}.parquet") for lvl in ("l1", "l2")
+                  if (b / f"neighbours_{lvl}.parquet").exists()}
+    taxonomy = yaml.safe_load(open(taxonomy_path))
+    reader = CropReader(crop_index)
+    store = Store(db_path)
+    app = FastAPI(title="CytoCluster review", docs_url=None, redoc_url=None)
+
+    def reviewer(req: Request) -> str:
+        return req.headers.get("X-Reviewer") or req.query_params.get("reviewer") or os.environ.get("USER", "unknown")
+
+    def _clean(d: dict) -> dict:
+        return {k: (None if (isinstance(v, float) and v != v) else v) for k, v in d.items()}
+
+    def purity_state(cluster: str) -> dict:
+        lab = latest_cluster_labels(store)
+        cur = lab[lab.cluster == cluster]
+        label = cur.label.iloc[0] if len(cur) else None
+        votes = store.query("SELECT agree FROM purity_vote WHERE cluster=? AND label=?", (cluster, label)) if label else []
+        k = sum(v["agree"] for v in votes)
+        n = len(votes)
+        lo, hi = wilson_interval(k, n)
+        return {"label": label, "agree": k, "n": n, "lower": lo, "upper": hi,
+                "decision": purity_decision(k, n, accept_lower, reject_upper) if n else "more"}
+
+    @app.get("/")
+    def index():
+        return FileResponse(STATIC / "index.html")
+
+    @app.get("/api/taxonomy")
+    def get_taxonomy():
+        custom = store.query("SELECT id, note FROM custom_class")
+        return {"classes": [{"id": c["id"], "group": c.get("group")} for c in taxonomy["classes"]] +
+                [{"id": c["id"], "group": "custom"} for c in custom]}
+
+    @app.post("/api/taxonomy")
+    def add_class(req: Request, payload: dict = Body(...)):
+        cid = str(payload.get("id", "")).strip().lower().replace(" ", "_")
+        if not cid:
+            raise HTTPException(400, "empty id")
+        store.exec("INSERT OR IGNORE INTO custom_class VALUES (?,?,?,?)", (cid, payload.get("note"), reviewer(req), time.time()),
+                   audit=(reviewer(req), "add_class", payload))
+        return {"ok": True, "id": cid}
+
+    @app.get("/api/clusters")
+    def list_clusters(level: str = "l1"):
+        df = clusters[clusters.level == level].copy()
+        lab = latest_cluster_labels(store)
+        df = df.merge(lab[["cluster", "label", "status"]], on="cluster", how="left") if len(lab) else df.assign(label=None, status=None)
+        cols = [c for c in ["cluster", "parent", "size", "n_slides", "slide_entropy", "signature", "jaccard", "label",
+                            "status", "name1", "p1", "flag_single_slide", "flag_unstable", "rare_score_mean"] if c in df]
+        return JSONResponse([_clean(r) for r in df[cols].to_dict("records")])
+
+    @app.get("/api/cluster/{cid}")
+    def get_cluster(cid: str):
+        row = clusters[clusters.cluster == cid]
+        if row.empty:
+            raise HTTPException(404, cid)
+        d = _clean(row.iloc[0].to_dict())
+        ex = exemplars[exemplars.cluster == cid].sort_values(["kind", "rank"])
+        d["exemplars"] = {k: g.cell_id.tolist() for k, g in ex.groupby("kind")}
+        lvl = d["level"]
+        if lvl in neighbours:
+            nb = neighbours[lvl]
+            d["neighbours"] = nb[nb.cluster == cid][["neighbour", "cos_sim"]].to_dict("records")
+        if lvl == "l1":
+            d["children"] = clusters[(clusters.level == "l2") & (clusters.parent == cid)].cluster.tolist()
+        d["history"] = store.query("SELECT * FROM cluster_label WHERE cluster=? ORDER BY ts", (cid,))
+        d["flags"] = store.query("SELECT * FROM flag WHERE cluster=? ORDER BY ts", (cid,))
+        d["purity"] = purity_state(cid)
+        return JSONResponse(d)
+
+    @app.post("/api/cluster/{cid}/label")
+    def set_label(cid: str, req: Request, payload: dict = Body(...)):
+        label = payload.get("label")
+        status = payload.get("status", "proposed")  # proposed | mixed | junk | skip
+        lvl = clusters.loc[clusters.cluster == cid, "level"]
+        if lvl.empty:
+            raise HTTPException(404, cid)
+        store.exec("INSERT INTO cluster_label VALUES (?,?,?,?,?,?,?)",
+                   (cid, lvl.iloc[0], label, status, payload.get("note"), reviewer(req), time.time()),
+                   audit=(reviewer(req), "label", {"cluster": cid, **payload}))
+        return purity_state(cid)
+
+    @app.get("/api/cluster/{cid}/purity_batch")
+    def purity_batch(cid: str, n: int = batch_n):
+        seen = {r["cell_id"] for r in store.query("SELECT cell_id FROM purity_vote WHERE cluster=?", (cid,))}
+        p = pool[(pool.cluster == cid) & (~pool.cell_id.isin(seen))].sort_values("order")
+        return {"cells": p.cell_id.head(n).tolist(), "remaining": int(len(p))}
+
+    @app.post("/api/cluster/{cid}/purity")
+    def submit_purity(cid: str, req: Request, payload: dict = Body(...)):
+        st = purity_state(cid)
+        if not st["label"]:
+            raise HTTPException(400, "label the cluster before the purity check")
+        cells = payload.get("cells", [])
+        disagree = set(payload.get("disagree", []))
+        batch = int(time.time())
+        for c in cells:
+            store.exec("INSERT INTO purity_vote VALUES (?,?,?,?,?,?,?)",
+                       (cid, c, st["label"], int(c not in disagree), batch, reviewer(req), time.time()))
+        store.exec("SELECT 1", audit=(reviewer(req), "purity", {"cluster": cid, "n": len(cells), "disagree": sorted(disagree)}))
+        new = purity_state(cid)
+        if new["decision"] == "accept":
+            store.exec("INSERT INTO cluster_label VALUES (?,?,?,?,?,?,?)",
+                       (cid, clusters.loc[clusters.cluster == cid, "level"].iloc[0], new["label"], "accepted",
+                        f"purity {new['agree']}/{new['n']} lower={new['lower']:.3f}", reviewer(req), time.time()))
+        return new
+
+    @app.post("/api/cluster/{cid}/flag")
+    def flag(cid: str, req: Request, payload: dict = Body(...)):
+        store.exec("INSERT INTO flag VALUES (?,?,?,?,?,?)", (cid, payload.get("kind"), payload.get("target"),
+                                                             payload.get("note"), reviewer(req), time.time()),
+                   audit=(reviewer(req), "flag", {"cluster": cid, **payload}))
+        return {"ok": True}
+
+    @app.post("/api/cell/{cell_id}/label")
+    def label_cell(cell_id: str, req: Request, payload: dict = Body(...)):
+        store.exec("INSERT INTO cell_label VALUES (?,?,?,?,?)",
+                   (cell_id, payload.get("label"), payload.get("context", "rare"), reviewer(req), time.time()),
+                   audit=(reviewer(req), "cell_label", {"cell_id": cell_id, **payload}))
+        return {"ok": True}
+
+    @app.get("/api/rare")
+    def get_rare(offset: int = 0, n: int = 60, cluster: str | None = None):
+        df = rare if cluster is None else rare[(rare.l1 == cluster) | (rare.l2 == cluster)]
+        lab = store.df("cell_label")
+        done = set(lab.cell_id) if len(lab) else set()
+        df = df[~df.cell_id.isin(done)] if len(df) else df
+        return {"cells": df.iloc[offset: offset + n].to_dict("records") if len(df) else [], "total": int(len(df))}
+
+    @app.get("/img/{cell_id}.jpg")
+    def img(cell_id: str, kind: str = "jpg"):
+        if cell_id not in reader.index.index:
+            raise HTTPException(404, cell_id)
+        r = reader.index.loc[cell_id]
+        key = kind.replace(".", "_")
+        if f"off_{key}" not in r or pd.isna(r[f"off_{key}"]):
+            raise HTTPException(404, kind)
+        data = reader._read(os.path.join(r.shard_dir, r.shard), r[f"off_{key}"], r[f"len_{key}"])
+        return Response(data, media_type="image/png" if kind.endswith("png") else "image/jpeg",
+                        headers={"Cache-Control": "max-age=86400"})
+
+    @app.get("/api/export")
+    def export():
+        buf = io.StringIO()
+        latest_cluster_labels(store).to_csv(buf, index=False)
+        return Response(buf.getvalue(), media_type="text/csv",
+                        headers={"Content-Disposition": "attachment; filename=cluster_labels.csv"})
+
+    @app.get("/api/progress")
+    def progress():
+        lab = latest_cluster_labels(store)
+        tot = clusters.groupby("level").size().to_dict()
+        acc = lab[lab.status == "accepted"].groupby("level").size().to_dict() if len(lab) else {}
+        cells_acc = int(clusters[clusters.cluster.isin(lab[lab.status == "accepted"].cluster)].query("level=='l2'")["size"].sum()) if len(lab) else 0
+        return {"clusters": tot, "accepted": acc, "cells_in_accepted_l2": cells_acc,
+                "purity_votes": len(store.query("SELECT 1 FROM purity_vote")),
+                "cell_labels": len(store.query("SELECT 1 FROM cell_label"))}
+
+    app.state.store = store
+    return app
+
+
+def export_labels(db_path: str) -> tuple[dict, dict]:
+    """(accepted cluster labels {cluster: label}, cell labels {cell_id: label}) for propagation."""
+    store = Store(db_path)
+    lab = latest_cluster_labels(store)
+    cl = dict(zip(lab[lab.status == "accepted"].cluster, lab[lab.status == "accepted"].label)) if len(lab) else {}
+    cells = store.df("cell_label")
+    pv = store.df("purity_vote")
+    cell_lab = {}
+    if len(pv):
+        agree = pv[pv.agree == 1].sort_values("ts").groupby("cell_id").tail(1)
+        cell_lab.update(dict(zip(agree.cell_id, agree.label)))
+    if len(cells):
+        last = cells.sort_values("ts").groupby("cell_id").tail(1)
+        cell_lab.update(dict(zip(last.cell_id, last.label)))
+    return cl, cell_lab

@@ -1,0 +1,653 @@
+"""``cytocluster`` command line. Every command takes ``--config`` and ``-o key=value`` overrides.
+
+Per-slide commands (qc, detect, crops, morph, embed) process ``array_slice(slides)`` so the same command
+can run as a SLURM array job; finished slides are skipped unless ``--force``.
+
+Output layout (``paths.outputs`` = <project>/outputs/<run.tag>):
+  manifest/manifest.parquet        qc/<uid>.parquet            detect/<uid>.parquet
+  crops/<uid>/*.tar + crops/<uid>.index.parquet                morph/<uid>.parquet
+  labels/proxy.parquet             bench/...                   ssl/...
+  embed/<name>/<uid>.npy|.ids.parquet                          batch/<name>/{Z.npy,cells.parquet,model.pkl}
+  cluster/{cells,stability,sweep}.parquet                      rare/rare.parquet
+  naming/names.parquet             review/bundle/ + review.sqlite                 propagate/labels.parquet
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import typer
+
+from cytocluster.config import load_config, outputs_dir, to_yaml
+from cytocluster.utils.common import (
+    array_slice,
+    atomic_write_parquet,
+    atomic_write_text,
+    get_device,
+    read_parquets,
+    seed_everything,
+    setup_logging,
+    write_run_manifest,
+)
+
+app = typer.Typer(add_completion=False, no_args_is_help=True, help=__doc__)
+log = logging.getLogger("cytocluster.cli")
+
+ConfigOpt = typer.Option(None, "--config", "-c", help="YAML merged over configs/default.yaml")
+OverOpt = typer.Option(None, "--override", "-o", help="dotlist override, e.g. -o run.tag=pilot")
+ForceOpt = typer.Option(False, "--force", help="recompute outputs that already exist")
+
+
+# ----------------------------------------------------------------------------- helpers
+def _setup(step: str, config, overrides, **extra):
+    setup_logging(os.environ.get("CYTOCLUSTER_LOG", "INFO"))
+    cfg = load_config(config, overrides)
+    seed_everything(int(cfg.run.seed))
+    out = outputs_dir(cfg)
+    write_run_manifest(out, step, to_yaml(cfg), extra or None)
+    return cfg, out
+
+
+def _manifest(cfg) -> pd.DataFrame:
+    p = outputs_dir(cfg, "manifest") / "manifest.parquet"
+    if not p.exists():
+        raise typer.BadParameter(f"{p} missing: run `cytocluster manifest` first")
+    return pd.read_parquet(p)
+
+
+def _slides(cfg, require: str | None = None) -> pd.DataFrame:
+    """Readable slides for this array task (optionally only those with ``outputs/<require>/<uid>.parquet``)."""
+    m = _manifest(cfg)
+    if "readable" in m:
+        m = m[m.readable.fillna(False).astype(bool)]
+    if cfg.slides.include:
+        m = m[m.slide_uid.isin(list(cfg.slides.include))]
+    if cfg.slides.limit:
+        m = m.iloc[: int(cfg.slides.limit)]
+    if require:
+        d = outputs_dir(cfg, require)
+        m = m[[(d / f"{u}.parquet").exists() or (d / f"{u}.index.parquet").exists() for u in m.slide_uid]]
+    rows = array_slice(list(m.itertuples(index=False)))
+    log.info("%d slides for this task", len(rows))
+    return pd.DataFrame(rows, columns=m.columns)
+
+
+def _crop_index(cfg, uids=None) -> pd.DataFrame:
+    d = outputs_dir(cfg, "crops")
+    files = sorted(d.glob("*.index.parquet"))
+    if uids is not None:
+        keep = set(uids)
+        files = [f for f in files if f.name.split(".")[0] in keep]
+    return read_parquets(files)
+
+
+def _embed_name(cfg) -> str:
+    return cfg.embed.get("name") or (cfg.embed.encoder + ("-adapted" if cfg.embed.checkpoint else ""))
+
+
+def _load_slide_embeddings(cfg, name: str) -> tuple[pd.DataFrame, np.ndarray]:
+    from cytocluster.embed.extract import load_embeddings
+
+    d = outputs_dir(cfg, "embed", name)
+    ids, embs = [], []
+    for f in sorted(d.glob("*.ids.parquet")):
+        uid = f.name.split(".")[0]
+        i, e = load_embeddings(str(d / uid), mmap=True)
+        ids.append(pd.DataFrame({"cell_id": i.values, "slide_uid": uid}))
+        embs.append(np.asarray(e, dtype=np.float32))
+    if not ids:
+        raise typer.BadParameter(f"no embeddings in {d}")
+    return pd.concat(ids, ignore_index=True), np.concatenate(embs)
+
+
+def _batch_outputs(cfg, name: str | None = None) -> tuple[pd.DataFrame, np.ndarray]:
+    d = outputs_dir(cfg, "batch", name or _embed_name(cfg))
+    return pd.read_parquet(d / "cells.parquet"), np.load(d / "Z.npy", mmap_mode="r")
+
+
+def _taxonomy_path(cfg) -> str:
+    p = Path(cfg.naming.conch_prompts)
+    if not p.is_absolute():
+        from cytocluster.config import PACKAGE_ROOT
+
+        p = PACKAGE_ROOT / p
+    return str(p)
+
+
+def _done(path: Path, force: bool) -> bool:
+    if path.exists() and not force:
+        log.info("skip (exists): %s", path)
+        return True
+    return False
+
+
+# ----------------------------------------------------------------------------- stage 0: data
+@app.command()
+def info(config: str = ConfigOpt, overrides: list[str] = OverOpt):
+    """Show resolved paths and which outputs exist."""
+    setup_logging("WARNING")
+    cfg = load_config(config, overrides)
+    typer.echo(f"root     : {cfg.paths.root}\noutputs  : {cfg.paths.outputs}")
+    for k in ("cytofm_weights", "yolo_weights", "public_pngs"):
+        typer.echo(f"{k:9s}: {cfg.paths[k]}  [{'ok' if os.path.exists(cfg.paths[k]) else 'MISSING'}]")
+    out = Path(cfg.paths.outputs)
+    if out.exists():
+        for d in sorted(p for p in out.iterdir() if p.is_dir() and not p.name.startswith("_")):
+            typer.echo(f"  {d.name:10s} {sum(1 for _ in d.iterdir())} entries")
+
+
+@app.command()
+def manifest(config: str = ConfigOpt, overrides: list[str] = OverOpt, metadata: bool = True):
+    """Find slides, drop byte-identical duplicates, assign pseudonymous slide_uids, read header metadata."""
+    from cytocluster.io.slides import build_manifest
+
+    cfg, out = _setup("manifest", config, overrides)
+    key = Path(cfg.paths.pseudonym_key)
+    key.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(key.parent, 0o700)
+    df = build_manifest(list(cfg.paths.slide_dirs), list(cfg.paths.slide_exclude_globs), str(key), metadata)
+    p = atomic_write_parquet(df, outputs_dir(cfg, "manifest") / "manifest.parquet")
+    n_bad = int((~df.readable.astype(bool)).sum()) if "readable" in df else 0
+    typer.echo(f"{len(df)} unique slides ({n_bad} unreadable) -> {p}")
+
+
+@app.command()
+def qc(config: str = ConfigOpt, overrides: list[str] = OverOpt, force: bool = ForceOpt):
+    """Tissue/cellularity mask + focus scores per slide."""
+    from cytocluster.io.slides import open_slide
+    from cytocluster.qc.tissue import run_slide_qc
+
+    cfg, _ = _setup("qc", config, overrides)
+    d = outputs_dir(cfg, "qc")
+    for r in _slides(cfg).itertuples():
+        if _done(d / f"{r.slide_uid}.parquet", force):
+            continue
+        s = open_slide(r.path)
+        tiles, summ = run_slide_qc(s, cfg)
+        s.close()
+        atomic_write_text(json.dumps(summ), d / f"{r.slide_uid}.json")
+        atomic_write_parquet(tiles, d / f"{r.slide_uid}.parquet")
+        log.info("%s %s", r.slide_uid, summ)
+
+
+@app.command()
+def detect(config: str = ConfigOpt, overrides: list[str] = OverOpt, force: bool = ForceOpt,
+           max_tiles: int = typer.Option(None, help="dev: only the first N tiles per slide")):
+    """Cell detection/segmentation (backend from detect.backend) -> polygons in level-0 pixels."""
+    from cytocluster.detect.backends import build_backends
+    from cytocluster.detect.run import detect_slide
+    from cytocluster.io.slides import open_slide
+
+    cfg, _ = _setup("detect", config, overrides)
+    d = outputs_dir(cfg, "detect")
+    backends = None
+    for r in _slides(cfg).itertuples():
+        if _done(d / f"{r.slide_uid}.parquet", force):
+            continue
+        backends = backends or build_backends(cfg, get_device(cfg.run.device))
+        s = open_slide(r.path)
+        cells = detect_slide(s, r.slide_uid, backends, cfg, max_tiles=max_tiles)
+        s.close()
+        atomic_write_parquet(cells, d / f"{r.slide_uid}.parquet")
+        log.info("%s: %d cells", r.slide_uid, len(cells))
+
+
+@app.command("detect-eval")
+def detect_eval(config: str = ConfigOpt, overrides: list[str] = OverOpt,
+                backends: list[str] = typer.Option(["yolo", "cellpose", "ensemble"], "--backend"),
+                include_regex: str = typer.Option(None, help="only GT labels matching this regex (default: all cell-sized)"),
+                max_slides: int = 20):
+    """Compare detection backends against the GT polygons (cx_20260513) without detecting whole slides."""
+    from omegaconf import OmegaConf
+
+    from cytocluster.detect.backends import build_backends
+    from cytocluster.detect.evaluate import evaluate_slide, gt_tiles
+    from cytocluster.detect.run import detect_slide
+    from cytocluster.io.labels import attach_slide_uids, load_label_dirs
+    from cytocluster.io.slides import open_slide
+
+    cfg, out = _setup("detect-eval", config, overrides)
+    man = _manifest(cfg)
+    gt = load_label_dirs(list(cfg.paths.gt_mask_geojson_dirs), "gt")
+    if gt.empty:
+        raise typer.BadParameter("no GT geojson found")
+    typer.echo("GT label counts:\n" + gt.label_raw.value_counts().head(30).to_string())
+    gt = attach_slide_uids(gt[~gt.is_region], man).dropna(subset=["slide_uid"])
+    if include_regex:
+        gt = gt[gt.label_raw.str.contains(include_regex, regex=True)]
+    paths = dict(zip(man.slide_uid, man.path))
+    mpps = dict(zip(man.slide_uid, man.get("mpp", pd.Series([0.25] * len(man)))))
+    rows = []
+    for be_name in backends:
+        c2 = OmegaConf.merge(cfg, {"detect": {"backend": be_name}})
+        try:
+            bes = build_backends(c2, get_device(cfg.run.device))
+        except Exception as e:
+            log.warning("backend %s unavailable: %s", be_name, e)
+            continue
+        for uid, g in list(gt.groupby("slide_uid"))[:max_slides]:
+            s = open_slide(paths[uid])
+            f = c2.detect.target_mpp / (mpps.get(uid) or s.mpp)
+            tiles = gt_tiles(g, (c2.detect.tile_px - c2.detect.overlap_px) * f)
+            pred = detect_slide(s, uid, bes, c2, tiles=tiles)
+            s.close()
+            rows.append({"backend": be_name, "slide_uid": uid, **evaluate_slide(pred, g)})
+            log.info("%s %s %s", be_name, uid, rows[-1])
+    res = pd.DataFrame(rows)
+    d = outputs_dir(cfg, "detect_eval")
+    res.to_csv(d / "per_slide.csv", index=False)
+    summ = res.groupby("backend").mean(numeric_only=True)
+    summ.to_csv(d / "summary.csv")
+    typer.echo(summ.to_string())
+
+
+@app.command()
+def crops(config: str = ConfigOpt, overrides: list[str] = OverOpt, force: bool = ForceOpt):
+    """Write cell-centred crops (fixed physical FOV) + masks into tar shards with a byte-offset index."""
+    from cytocluster.io.slides import open_slide
+    from cytocluster.store.crops import write_slide_crops
+
+    cfg, _ = _setup("crops", config, overrides)
+    d = outputs_dir(cfg, "crops")
+    det = outputs_dir(cfg, "detect")
+    keep = ["cell_id", "slide_uid", "cx", "cy", "area_um2", "score", "det_class", "backend", "is_group", "is_small"]
+    for r in _slides(cfg, require="detect").itertuples():
+        if _done(d / f"{r.slide_uid}.index.parquet", force):
+            continue
+        cells = pd.read_parquet(det / f"{r.slide_uid}.parquet")
+        if cells.empty:
+            continue
+        s = open_slide(r.path)
+        idx = write_slide_crops(s, cells, d / r.slide_uid, cfg, prefix=r.slide_uid)
+        s.close()
+        idx = idx.merge(cells[[c for c in keep if c in cells]], on="cell_id", how="left")
+        atomic_write_parquet(idx, d / f"{r.slide_uid}.index.parquet")
+        log.info("%s: %d crops", r.slide_uid, len(idx))
+
+
+@app.command()
+def morph(config: str = ConfigOpt, overrides: list[str] = OverOpt, force: bool = ForceOpt):
+    """Interpretable morphometrics per cell (areas, N/C ratio, hyperchromasia, texture...)."""
+    from cytocluster.morph.features import features_for_index
+    from cytocluster.store.crops import CropReader
+
+    cfg, _ = _setup("morph", config, overrides)
+    d = outputs_dir(cfg, "morph")
+    for r in _slides(cfg, require="crops").itertuples():
+        if _done(d / f"{r.slide_uid}.parquet", force):
+            continue
+        idx = pd.read_parquet(outputs_dir(cfg, "crops") / f"{r.slide_uid}.index.parquet")
+        f = features_for_index(CropReader(idx), idx, float(idx.crop_mpp.iloc[0]))
+        atomic_write_parquet(f, d / f"{r.slide_uid}.parquet")
+
+
+@app.command()
+def labels(config: str = ConfigOpt, overrides: list[str] = OverOpt):
+    """Harmonise the pathologist geojson labels and match them to detected cells (weak proxy labels for evaluation)."""
+    import yaml
+
+    from cytocluster.io.labels import attach_slide_uids, harmonise, load_label_dirs, match_labels_to_cells
+
+    cfg, _ = _setup("labels", config, overrides)
+    man = _manifest(cfg)
+    lab = load_label_dirs(list(cfg.paths.geojson_dirs), "geojson")
+    lab = attach_slide_uids(lab[~lab.is_region], man).dropna(subset=["slide_uid"])
+    lab["label"] = harmonise(lab, yaml.safe_load(open(_taxonomy_path(cfg))), "geojson")
+    d = outputs_dir(cfg, "labels")
+    atomic_write_parquet(lab, d / "geojson_labels.parquet")
+    det = outputs_dir(cfg, "detect")
+    files = [det / f"{u}.parquet" for u in lab.slide_uid.unique() if (det / f"{u}.parquet").exists()]
+    if files:
+        cells = read_parquets(files, columns=["cell_id", "slide_uid", "cx", "cy", "wkt"])
+        m = match_labels_to_cells(lab, cells).dropna(subset=["cell_id"])
+        proxy = m.groupby("cell_id").agg(label=("label", "first"), label_raw=("label_raw", "first"),
+                                         n_ann=("ann_id", "size")).reset_index()
+        atomic_write_parquet(proxy, d / "proxy.parquet")
+        typer.echo(f"{len(lab)} labels, {len(proxy)} matched cells\n{proxy.label_raw.value_counts().to_string()}")
+    else:
+        typer.echo(f"{len(lab)} labels (no detections yet on labelled slides)")
+
+
+# ----------------------------------------------------------------------------- stage 1: encoder benchmark
+@app.command()
+def bench(config: str = ConfigOpt, overrides: list[str] = OverOpt,
+          encoders: list[str] = typer.Option(None, "--encoder", help="default: encoders.benchmark"),
+          n_unlabelled: int = 20000):
+    """Benchmark frozen encoders x FOV x pooling on in-domain labels + public sets (kNN, linear, clustering, leakage)."""
+    from cytocluster.eval.bench import build_label_crops, run_bench, sample_public
+    from cytocluster.io.public import index_public
+
+    cfg, out = _setup("bench", config, overrides)
+    d = outputs_dir(cfg, "bench")
+    sd = outputs_dir(cfg, "bench", "sets")
+    sets: dict[str, pd.DataFrame] = {}
+    if "geojson" in cfg.bench.label_sets:
+        p = sd / "geojson.parquet"
+        if not p.exists():
+            lab = pd.read_parquet(outputs_dir(cfg, "labels") / "geojson_labels.parquet")
+            lab = lab.dropna(subset=["label"]) if lab.label.notna().any() else lab.assign(label=lab.label_raw)
+            crops_ = build_label_crops(lab, _manifest(cfg), str(outputs_dir(cfg, "bench", "label_crops")), cfg)
+            atomic_write_parquet(crops_.assign(group=crops_.slide_uid), p)
+        sets["geojson"] = pd.read_parquet(p)
+    public = [s for s in cfg.bench.label_sets if s != "geojson"]
+    if public:
+        p = sd / "public_index.parquet"
+        if not p.exists():
+            atomic_write_parquet(index_public(cfg.paths.public_pngs), p)
+        pub = sample_public(pd.read_parquet(p), int(cfg.bench.public_per_class), public, cfg.run.seed)
+        for src, g in pub.groupby("source"):
+            g = g.assign(label=g.label_raw).reset_index(drop=True)
+            atomic_write_parquet(g, sd / f"{src}.parquet")
+            sets[src] = g
+    unl = None
+    ci = _crop_index(cfg)
+    if len(ci):
+        from cytocluster.cluster.hier import stratified_subsample
+
+        unl = ci.iloc[stratified_subsample(ci, n_unlabelled, seed=cfg.run.seed)].reset_index(drop=True)
+    for k, v in sets.items():
+        log.info("set %s: %d cells, %d classes", k, len(v), v.label.nunique())
+    res = run_bench(cfg, sets, list(encoders or cfg.encoders.benchmark), get_device(cfg.run.device), str(d), unl)
+    typer.echo(pd.read_csv(d / "bench_ranking.csv").head(15).to_string() if (d / "bench_ranking.csv").stat().st_size > 1
+               else res.to_string())
+
+
+# ----------------------------------------------------------------------------- stage 2: embeddings
+@app.command()
+def embed(config: str = ConfigOpt, overrides: list[str] = OverOpt, force: bool = ForceOpt):
+    """Embed every crop with embed.encoder (+ embed.checkpoint for the SSL-adapted model)."""
+    from cytocluster.embed.extract import CropDataset, embed_dataset, save_embeddings
+    from cytocluster.encoders.registry import build_encoder
+
+    cfg, _ = _setup("embed", config, overrides)
+    name = _embed_name(cfg)
+    d = outputs_dir(cfg, "embed", name)
+    dev = get_device(cfg.run.device)
+    model = info = None
+    for r in _slides(cfg, require="crops").itertuples():
+        if _done(d / f"{r.slide_uid}.npy", force):
+            continue
+        if model is None:
+            model, info = build_encoder(cfg.embed.encoder, cfg, cfg.embed.checkpoint)
+        idx = pd.read_parquet(outputs_dir(cfg, "crops") / f"{r.slide_uid}.index.parquet")
+        X = embed_dataset(model, CropDataset(idx, info, cfg.embed.fov_um), [cfg.embed.pooling], dev,
+                          cfg.embed.batch_size, cfg.run.num_workers, "none", cfg.embed.fp16)[cfg.embed.pooling]
+        save_embeddings(str(d / r.slide_uid), idx.cell_id.tolist(), X,
+                        {"encoder": cfg.embed.encoder, "checkpoint": cfg.embed.checkpoint, "fov_um": cfg.embed.fov_um,
+                         "pooling": cfg.embed.pooling})
+        log.info("%s: %s", r.slide_uid, X.shape)
+
+
+@app.command()
+def curate(config: str = ConfigOpt, overrides: list[str] = OverOpt,
+           source: str = typer.Option(None, help="embedding name used for curation (default: embed.encoder)")):
+    """Balanced hierarchical-k-means selection of cells for SSL (DINOv2-style data curation)."""
+    from cytocluster.ssl.curate import curate as _curate
+    from cytocluster.utils.common import l2norm
+
+    cfg, _ = _setup("curate", config, overrides)
+    cells, X = _load_slide_embeddings(cfg, source or cfg.embed.encoder)
+    keep = _curate(l2norm(X), int(min(cfg.ssl.curated_size, len(X))), cfg.run.seed)
+    sel = cells.iloc[keep]
+    idx = _crop_index(cfg).merge(sel[["cell_id"]], on="cell_id")
+    p = atomic_write_parquet(idx, outputs_dir(cfg, "ssl") / "curated_index.parquet")
+    typer.echo(f"curated {len(idx)} / {len(X)} cells from {idx.slide_uid.nunique()} slides -> {p}")
+
+
+@app.command()
+def ssl(config: str = ConfigOpt, overrides: list[str] = OverOpt, max_steps: int = None,
+        holdout_frac: float = typer.Option(0.1, help="fraction of slides held out from SSL")):
+    """Continued DINO+iBOT pretraining of CytoFM on curated cells (launch with torchrun for multi-GPU)."""
+    from cytocluster.ssl.train import train
+
+    cfg, _ = _setup("ssl", config, overrides)
+    d = outputs_dir(cfg, "ssl")
+    idx = pd.read_parquet(d / "curated_index.parquet")
+    ev_p = outputs_dir(cfg, "bench", "sets") / "geojson.parquet"
+    ev = pd.read_parquet(ev_p) if ev_p.exists() else None
+    # never train on slides used for evaluation, plus a random holdout of slides
+    held = set(ev.slide_uid) if ev is not None else set()
+    rng = np.random.default_rng(cfg.run.seed)
+    other = sorted(set(idx.slide_uid) - held)
+    held |= set(rng.choice(other, int(len(other) * holdout_frac), replace=False)) if other else set()
+    atomic_write_text("\n".join(sorted(held)), d / "heldout_slides.txt")
+    tr = idx[~idx.slide_uid.isin(held)].reset_index(drop=True)
+    log.info("SSL train cells %d (%d slides); %d slides held out", len(tr), tr.slide_uid.nunique(), len(held))
+    r = train(cfg, tr, str(d / "run"), ev, max_steps)
+    typer.echo(json.dumps(r))
+
+
+# ----------------------------------------------------------------------------- stage 3: batch, cluster, rare
+@app.command()
+def batch(config: str = ConfigOpt, overrides: list[str] = OverOpt, fit_n: int = 300_000):
+    """PCA + batch correction (none/center/harmony; ``auto`` picks min slide leakage w/o losing label signal)."""
+    from cytocluster.batch.correct import BatchModel, choose_method, fit_batch_model
+    from cytocluster.cluster.hier import stratified_subsample
+
+    cfg, _ = _setup("batch", config, overrides)
+    name = _embed_name(cfg)
+    cells, X = _load_slide_embeddings(cfg, name)
+    man = _manifest(cfg)
+    key = cfg.batch.key if cfg.batch.key in man else "slide_uid"
+    cells["batch"] = cells.slide_uid.map(dict(zip(man.slide_uid, man[key].astype(str))))
+    prox_p = outputs_dir(cfg, "labels") / "proxy.parquet"
+    if prox_p.exists():
+        cells = cells.merge(pd.read_parquet(prox_p)[["cell_id", "label"]], on="cell_id", how="left")
+    sub = stratified_subsample(cells, min(fit_n, len(cells)), seed=cfg.run.seed)
+    # always keep labelled cells in the fitting subsample so `auto` can check label preservation
+    if "label" in cells:
+        sub = np.union1d(sub, np.flatnonzero(cells.label.notna().to_numpy()))
+    b = cells.batch.to_numpy()
+    method = cfg.batch.method
+    d = outputs_dir(cfg, "batch", name)
+    if method == "auto":
+        labs = cells.label.to_numpy()[sub] if "label" in cells else None
+        method, rows = choose_method(X[sub], b[sub], labs, int(cfg.batch.pca_dim), cfg.run.seed)
+        pd.DataFrame(rows).to_csv(d / "method_selection.csv", index=False)
+    bm: BatchModel = fit_batch_model(X[sub], b[sub], method, int(cfg.batch.pca_dim), cfg.run.seed)
+    bm.save(d / "model.pkl")
+    Z = np.concatenate([bm.transform(X[s: s + 500_000], b[s: s + 500_000]) for s in range(0, len(X), 500_000)])
+    np.save(d / "Z.npy", Z.astype(np.float32))
+    atomic_write_parquet(cells.drop(columns=["label"], errors="ignore"), d / "cells.parquet")
+    typer.echo(f"batch method={method}; Z {Z.shape} -> {d}")
+
+
+@app.command()
+def cluster(config: str = ConfigOpt, overrides: list[str] = OverOpt):
+    """Two-level clustering (L1 Leiden/k-means + per-L1 stability-selected L2) on a stratified subsample,
+    then kNN assignment of all cells."""
+    from cytocluster.cluster.hier import assign_all, fit_hierarchy, stratified_subsample
+
+    cfg, _ = _setup("cluster", config, overrides)
+    cells, Z = _batch_outputs(cfg)
+    Z = np.asarray(Z, dtype=np.float32)
+    from cytocluster.utils.common import l2norm
+
+    Z = l2norm(Z)
+    c = cfg.cluster
+    sub = stratified_subsample(cells, min(int(c.subsample), len(cells)), c.stratify_by, int(c.max_per_slide), cfg.run.seed)
+    ref, stab, sweep = fit_hierarchy(Z[sub], cfg)
+    d = outputs_dir(cfg, "cluster")
+    atomic_write_parquet(stab, d / "stability.parquet")
+    atomic_write_parquet(sweep, d / "sweep.parquet")
+    if len(sub) < len(Z):
+        lab = assign_all(Z[sub], ref, Z, int(c.knn))
+        lab.loc[sub, ["l1", "l2"]] = ref[["l1", "l2"]].to_numpy()
+        lab.loc[sub, "assign_conf"] = 1.0
+    else:
+        lab = ref.assign(assign_conf=1.0)
+    out = pd.concat([cells[["cell_id", "slide_uid"]].reset_index(drop=True), lab.reset_index(drop=True)], axis=1)
+    out["in_subsample"] = False
+    out.loc[sub, "in_subsample"] = True
+    atomic_write_parquet(out, d / "cells.parquet")
+    typer.echo(f"L1={out.l1.nunique()} L2={out.l2.nunique()} clusters over {len(out)} cells -> {d}")
+
+
+def _aligned_morph(cfg, cell_ids: pd.Series) -> pd.DataFrame | None:
+    files = sorted(outputs_dir(cfg, "morph").glob("*.parquet"))
+    if not files:
+        return None
+    m = read_parquets(files).drop_duplicates("cell_id").set_index("cell_id")
+    return m.reindex(cell_ids.values).reset_index(drop=True)
+
+
+@app.command()
+def rare(config: str = ConfigOpt, overrides: list[str] = OverOpt):
+    """Context-aware rare-cell scores (within-L1 kNN distance, LOF, iForest, morphometric z + global kNN)."""
+    from cytocluster.rare.score import rare_scores
+    from cytocluster.utils.common import l2norm
+
+    cfg, _ = _setup("rare", config, overrides)
+    cells, Z = _batch_outputs(cfg)
+    cl = pd.read_parquet(outputs_dir(cfg, "cluster") / "cells.parquet")
+    assert (cl.cell_id.values == cells.cell_id.values).all(), "cluster/batch outputs out of sync"
+    morph_ = _aligned_morph(cfg, cells.cell_id)
+    r = rare_scores(l2norm(np.asarray(Z, dtype=np.float32)), cl.l1.to_numpy(), morph_, cfg)
+    r.insert(0, "cell_id", cells.cell_id.values)
+    atomic_write_parquet(r, outputs_dir(cfg, "rare") / "rare.parquet")
+    typer.echo(f"{int(r.rare_candidate.sum())} rare candidates")
+
+
+@app.command()
+def name(config: str = ConfigOpt, overrides: list[str] = OverOpt, per_cluster: int = 200):
+    """CONCH zero-shot suggestions for each cluster (shown to the reviewer; never used as ground truth)."""
+    import torch
+    from torch.utils.data import DataLoader
+
+    from cytocluster.embed.extract import CropDataset
+    from cytocluster.encoders.registry import build_encoder
+    from cytocluster.naming.zeroshot import image_embeddings, load_prompts, name_clusters, text_embeddings
+
+    cfg, _ = _setup("name", config, overrides)
+    dev = get_device(cfg.run.device)
+    cl = pd.read_parquet(outputs_dir(cfg, "cluster") / "cells.parquet")
+    sample = cl.groupby("l2", group_keys=False).apply(lambda g: g.sample(min(len(g), per_cluster), random_state=0))
+    idx = _crop_index(cfg, sample.slide_uid.unique()).merge(sample[["cell_id", "l1", "l2"]], on="cell_id")
+    wrapper, info = build_encoder("conch", cfg)
+    clip = wrapper.model.to(dev).eval()
+    names_, T = text_embeddings(clip, load_prompts(_taxonomy_path(cfg)), dev)
+    embs = []
+    dl = DataLoader(CropDataset(idx, info, cfg.embed.fov_um), batch_size=128, num_workers=cfg.run.num_workers)
+    with torch.no_grad():
+        for x, _ in dl:
+            embs.append(image_embeddings(clip, x, dev).float().cpu().numpy())
+    E = np.concatenate(embs)
+    T = T.float().cpu().numpy()
+    out = pd.concat([name_clusters(E, idx.l1.to_numpy(), names_, T), name_clusters(E, idx.l2.to_numpy(), names_, T)])
+    atomic_write_parquet(out, outputs_dir(cfg, "naming") / "names.parquet")
+    typer.echo(out.head(20).to_string())
+
+
+# ----------------------------------------------------------------------------- stage 4: review + propagation
+def _review_cells(cfg) -> tuple[pd.DataFrame, np.ndarray]:
+    cells, Z = _batch_outputs(cfg)
+    cl = pd.read_parquet(outputs_dir(cfg, "cluster") / "cells.parquet")
+    df = cl.copy()
+    ci = _crop_index(cfg)
+    df = df.merge(ci.drop(columns=["slide_uid"], errors="ignore"), on="cell_id", how="left")
+    m = _aligned_morph(cfg, df.cell_id)
+    if m is not None:
+        df = pd.concat([df, m.drop(columns=["cell_id"], errors="ignore")], axis=1)
+    rp = outputs_dir(cfg, "rare") / "rare.parquet"
+    if rp.exists():
+        df = df.merge(pd.read_parquet(rp)[["cell_id", "rare_score", "rare_candidate"]], on="cell_id", how="left")
+    pp = outputs_dir(cfg, "labels") / "proxy.parquet"
+    if pp.exists():
+        df = df.merge(pd.read_parquet(pp)[["cell_id", "label"]], on="cell_id", how="left")
+    assert (df.cell_id.values == cells.cell_id.values).all()
+    return df, np.asarray(Z, dtype=np.float32)
+
+
+@app.command("review-build")
+def review_build(config: str = ConfigOpt, overrides: list[str] = OverOpt):
+    """Assemble the review bundle: report cards, exemplars, purity pools, merge tree, rare list."""
+    from cytocluster.review.build import build_bundle
+    from cytocluster.utils.common import l2norm
+
+    cfg, _ = _setup("review-build", config, overrides)
+    df, Z = _review_cells(cfg)
+    stab = pd.read_parquet(outputs_dir(cfg, "cluster") / "stability.parquet")
+    np_ = outputs_dir(cfg, "naming") / "names.parquet"
+    names_ = pd.read_parquet(np_) if np_.exists() else None
+    p = build_bundle(df, l2norm(Z), outputs_dir(cfg, "review", "bundle"), cfg, stab, names_)
+    typer.echo(f"bundle -> {p}")
+
+
+@app.command("review-serve")
+def review_serve(config: str = ConfigOpt, overrides: list[str] = OverOpt):
+    """Serve the review app on review.host:review.port (localhost; tunnel with ssh -L 8765:localhost:8765)."""
+    import uvicorn
+
+    from cytocluster.review.app import create_app
+
+    cfg, _ = _setup("review-serve", config, overrides)
+    r = cfg.review
+    a = create_app(str(outputs_dir(cfg, "review", "bundle")), r.db, _taxonomy_path(cfg), r.purity_accept_lower,
+                   r.purity_reject_upper, int(r.purity_sample))
+    typer.echo(f"open http://{r.host}:{r.port}")
+    uvicorn.run(a, host=r.host, port=int(r.port), log_level="warning")
+
+
+@app.command()
+def propagate(config: str = ConfigOpt, overrides: list[str] = OverOpt):
+    """Spread accepted cluster labels + individual cell labels over the kNN graph; flag likely label errors."""
+    from cytocluster.propagate.labels import label_issues
+    from cytocluster.propagate.labels import propagate as _prop
+    from cytocluster.review.app import export_labels
+    from cytocluster.utils.common import l2norm
+
+    cfg, _ = _setup("propagate", config, overrides)
+    cells, Z = _batch_outputs(cfg)
+    Z = l2norm(np.asarray(Z, dtype=np.float32))
+    cl = pd.read_parquet(outputs_dir(cfg, "cluster") / "cells.parquet")
+    cluster_labels, cell_labels = export_labels(cfg.review.db)
+    # accepted L1 labels apply to their L2 children unless the child has its own label
+    l2_lab = {c: cluster_labels.get(c, cluster_labels.get(c.split(".")[0])) for c in cl.l2.unique()}
+    l2_lab = {k: v for k, v in l2_lab.items() if v is not None}
+    if not l2_lab and not cell_labels:
+        raise typer.BadParameter("no accepted labels in the review DB yet")
+    out = _prop(Z, cl.cell_id, cl.l2, l2_lab, cell_labels, cfg)
+    reviewed = np.flatnonzero(out.source.ne("propagated").to_numpy() & out.label.notna().to_numpy())
+    out["label_issue"] = False
+    try:
+        if len(reviewed) > 50:
+            iss = label_issues(Z[reviewed], out.label.to_numpy()[reviewed].astype(str), cfg.run.seed)
+            out.loc[reviewed[iss], "label_issue"] = True
+    except ImportError:
+        log.warning("cleanlab not installed: skipping label-issue detection")
+    atomic_write_parquet(out, outputs_dir(cfg, "propagate") / "labels.parquet")
+    typer.echo(out.groupby(["source"]).label.value_counts().to_string())
+
+
+@app.command()
+def simulate(config: str = ConfigOpt, overrides: list[str] = OverOpt,
+             encoder: str = typer.Option(None, help="default: bench winner"),
+             label_set: str = "geojson", pooling: str = None, fov: float = None):
+    """Simulated-pathologist study: cluster review vs labelling random cells at the same number of views."""
+    from cytocluster.cluster.graph import kmeans
+    from cytocluster.eval.simulate import effort_curve
+
+    cfg, _ = _setup("simulate", config, overrides)
+    bd = outputs_dir(cfg, "bench")
+    win = json.loads((bd / "bench_winner.json").read_text()) if (bd / "bench_winner.json").exists() else {}
+    encoder = encoder or win.get("encoder", cfg.embed.encoder)
+    pooling = pooling or win.get("pooling", cfg.embed.pooling)
+    df = pd.read_parquet(bd / "sets" / f"{label_set}.parquet")
+    fov_tag = "native" if "path" in df.columns else (fov or win.get("fov_um") or cfg.embed.fov_um)
+    X = np.load(bd / "emb" / f"{encoder}__{label_set}__fov{fov_tag}.{pooling}.npy").astype(np.float32)
+    r = cfg.review
+    res = effort_curve(X, df.label.astype(str).to_numpy(), lambda X_, k: kmeans(X_, k, cfg.run.seed)[0],
+                       seed=cfg.run.seed, purity_n=int(r.purity_sample), accept_lower=r.purity_accept_lower,
+                       reject_upper=r.purity_reject_upper)
+    d = outputs_dir(cfg, "simulate")
+    res.to_csv(d / f"effort_{encoder}_{label_set}.csv", index=False)
+    typer.echo(res[["method", "k", "views", "final_bacc", "final_macro_f1"]].to_string())
+
+
+if __name__ == "__main__":
+    app()

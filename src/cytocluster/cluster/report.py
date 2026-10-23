@@ -1,0 +1,75 @@
+"""Cluster report cards: size, slide spread, stability, morphometric signature, proxy-label composition."""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+from cytocluster.morph.features import FEATURES
+
+
+def slide_entropy(slides: pd.Series) -> float:
+    p = slides.value_counts(normalize=True).values
+    if len(p) <= 1:
+        return 0.0
+    return float(-(p * np.log(p)).sum() / np.log(len(p)))
+
+
+def report_cards(cells: pd.DataFrame, level: str, stability: pd.DataFrame | None = None,
+                 n_slides_total: int | None = None) -> pd.DataFrame:
+    """``cells`` needs slide_uid, the cluster column ``level`` and optionally morph FEATURES, ``label`` and ``rare_score``."""
+    feats = [f for f in FEATURES if f in cells]
+    gmed = cells[feats].median() if feats else None
+    giqr = (cells[feats].quantile(0.75) - cells[feats].quantile(0.25)).replace(0, np.nan) if feats else None
+    rows = []
+    n_slides_total = n_slides_total or cells.slide_uid.nunique()
+    for cid, g in cells.groupby(level):
+        r = {
+            "cluster": cid,
+            "level": level,
+            "size": len(g),
+            "frac_cells": len(g) / len(cells),
+            "n_slides": g.slide_uid.nunique(),
+            "frac_slides": g.slide_uid.nunique() / max(n_slides_total, 1),
+            "slide_entropy": slide_entropy(g.slide_uid),
+            "top_slide_frac": float(g.slide_uid.value_counts(normalize=True).iloc[0]),
+        }
+        if "is_group" in g:
+            r["frac_groups"] = float(g.is_group.mean())
+        if "assign_conf" in g:
+            r["assign_conf_mean"] = float(g.assign_conf.mean())
+        if "rare_score" in g:
+            r["rare_score_mean"] = float(g.rare_score.mean())
+        if feats:
+            med = g[feats].median()
+            for f in feats:
+                r[f"med_{f}"] = float(med[f])
+                r[f"z_{f}"] = float((med[f] - gmed[f]) / giqr[f]) if np.isfinite(giqr[f]) else np.nan
+        if "label" in g and g.label.notna().any():
+            vc = g.label.dropna().value_counts()
+            r["proxy_n"] = int(vc.sum())
+            r["proxy_top"] = vc.index[0]
+            r["proxy_top_frac"] = float(vc.iloc[0] / vc.sum())
+            r["proxy_counts"] = "; ".join(f"{k}:{v}" for k, v in vc.items())
+        rows.append(r)
+    df = pd.DataFrame(rows)
+    if stability is not None and len(stability):
+        df = df.merge(stability[["cluster", "jaccard"]], on="cluster", how="left")
+    # warnings a reviewer should see
+    df["flag_single_slide"] = df.top_slide_frac > 0.5
+    if "jaccard" in df:
+        df["flag_unstable"] = df.jaccard < 0.6
+    return df.sort_values("size", ascending=False).reset_index(drop=True)
+
+
+def signature_text(row: pd.Series, top: int = 4) -> str:
+    """Short human-readable morphometric signature, e.g. 'nc_ratio ↑↑, nuc_area_um2 ↑'."""
+    zs = {k[2:]: v for k, v in row.items() if k.startswith("z_") and pd.notna(v)}
+    items = sorted(zs.items(), key=lambda kv: -abs(kv[1]))[:top]
+    out = []
+    for k, v in items:
+        if abs(v) < 0.5:
+            continue
+        arrow = ("↑" if v > 0 else "↓") * (2 if abs(v) > 1.5 else 1)
+        out.append(f"{k} {arrow}")
+    return ", ".join(out) or "typical"

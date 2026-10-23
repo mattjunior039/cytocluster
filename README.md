@@ -1,0 +1,63 @@
+# CytoCluster
+
+Self-supervised phenotype discovery for cervical cytology whole-slide images. Pathologists label **clusters**, not cells.
+
+```
+slides ─► QC ─► detect/segment ─► cell crops (96 µm, tar shards) ─► morphometrics
+                                        │
+        encoder benchmark (CytoFM, UNI2-h, Virchow2, CONCH, …) ─► winner ─► continued SSL (DINO+iBOT on CytoFM)
+                                        │
+          embeddings ─► batch correction (auto) ─► L1/L2 clustering (stability-selected) ─► rare-cell scores
+                                        │                                                       │
+                     CONCH zero-shot suggestions ─► review bundle ─► review app (exemplars, Wilson purity check)
+                                                                          │
+                                         accepted labels ─► kNN label propagation + label-error flags
+```
+
+## Why this design
+- **Fixed physical field of view.** Every crop is cell-centred at 96 µm (0.2857 µm/px). Cells are never rescaled to their bounding box, so size stays visible to the encoder. The encoder field of view (48/64/96 µm) is a centre crop taken at load time.
+- **Benchmark before committing.** Several frozen encoders × FOV × pooling are scored on in-domain pathologist labels and on public sets (SIPaKMeD, Herlev, RIVA). Each is scored by kNN, linear probe, clustering NMI and slide leakage. Continued SSL is applied only to the commercially-usable CytoFM. UNI2-h, Virchow2 and CONCH are CC-BY-NC-ND, so they are used for inference only.
+- **Hierarchy plus stability.** L1 (cell families) and L2 (phenotypes) are fit on a slide-stratified subsample. The L2 resolution is the finest one whose bootstrap ARI is at least 0.75. Every cell is then assigned with a kNN-vote confidence.
+- **Statistically honest review.** Labels are proposed from typical, boundary and outlier exemplars. A cluster is accepted only if a uniform random batch passes a Wilson 95% lower bound of 0.80 (29/30 cells agree).
+- **Nothing is ever shown as ground truth without a pathologist.** CONCH names and proxy labels are only *suggestions*.
+- **Validated without an annotator.** `simulate` replays the review with labelled cells acting as the oracle. It compares cluster review against random cell labelling at equal effort.
+
+## Quick start (Discovery HPC)
+```bash
+cd /dartfs/rc/nosnapshots/V/VaickusL-nb/EDIT_Interns_2026/users/Matthew_Flowerhill/cytocluster
+bash scripts/setup_env.sh                       # once: conda env in ../envs/cytocluster
+huggingface-cli login                           # once: gated UNI2-h / Virchow2 / CONCH weights
+export TAG=pilot
+bash slurm/submit_pipeline.sh prep  -o run.tag=$TAG -o slides.limit=10   # small pilot first
+bash slurm/submit_pipeline.sh deteval -o run.tag=$TAG                     # YOLO vs Cellpose vs ensemble
+bash slurm/submit_pipeline.sh bench -o run.tag=$TAG                       # pick the encoder
+bash slurm/submit_pipeline.sh cluster -o run.tag=$TAG -o embed.encoder=<winner>
+```
+Each step can also run directly, e.g. `cytocluster detect -o run.tag=dev -o slides.limit=1 --max-tiles 20`. See `docs/HPC.md` for the full order, resources, SSL and review-app tunnelling.
+
+## Review app
+```bash
+cytocluster review-serve -o run.tag=$TAG            # on the cluster node; binds 127.0.0.1:8765 only
+ssh -L 8765:<node>:8765 <netid>@discovery8.dartmouth.edu   # on your laptop, then open http://localhost:8765
+```
+For each cluster, propose a label from the exemplars. Then load a random batch and click the cells that do **not** fit. The app tells you whether to accept, sample more, or split. A *Rare* tab ranks outlier cells for individual labelling. Every action is written to an audit table in `review.sqlite`.
+
+## Layout
+| Path | Contents |
+|---|---|
+| `configs/default.yaml` | every parameter; override with `-o key=value` |
+| `configs/taxonomy.yaml` | Bethesda-oriented classes, CONCH prompts, label mappings for each source |
+| `src/cytocluster/` | `io` `qc` `detect` `store` `morph` `encoders` `embed` `eval` `ssl` `batch` `cluster` `rare` `naming` `review` `propagate` |
+| `slurm/` | `step.sbatch` (generic), `ssl.sbatch` (torchrun), `submit_pipeline.sh` (dependency chains) |
+| `outputs/<tag>/` | all results (not in git) |
+| `secure/` | slide-name ↔ pseudonym key (mode 600, never copied off DartFS) |
+
+## Privacy
+- Slides and crops stay on DartFS.
+- Outputs use pseudonymous `slide_uid`s; the key lives in `secure/`.
+- The review app listens on localhost only.
+- `.gitignore` and the pre-commit hook block images, parquet, arrays and weights from git.
+- Gated foundation models run locally; no data is sent to external APIs.
+
+## Tests
+`pip install -e .[all,dev] && pytest` runs on synthetic data: unit tests plus an end-to-end CLI → review-app → propagation run. It uses the real CytoFM checkpoint when one is found (`CYTOFM_WEIGHTS=...`). Use `pytest -m 'not slow'` to skip the end-to-end test. Troubleshooting: see `docs/HPC.md` §5.

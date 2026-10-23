@@ -1,0 +1,133 @@
+"""End-to-end: manifest -> qc -> detect -> crops -> morph -> embed -> batch -> cluster -> rare -> review bundle ->
+review app (HTTP) -> propagate, on two synthetic slides with the threshold detector and a random-init CytoFM."""
+
+import numpy as np
+import pandas as pd
+import pytest
+from conftest import ThresholdBackend, make_slide_image
+from typer.testing import CliRunner
+
+from cytocluster.cli import app
+from cytocluster.io.slides import ArraySlide
+
+pytestmark = pytest.mark.slow
+
+
+@pytest.fixture
+def pipeline(tmp_path, monkeypatch):
+    slides = tmp_path / "slides"
+    slides.mkdir()
+    images = {}
+    for i in range(2):
+        (slides / f"case{i}.svs").write_bytes(bytes([i]) * 4096)
+        images[f"case{i}.svs"] = make_slide_image(2048, 40, seed=i)[0]
+    monkeypatch.setattr("cytocluster.io.slides.open_slide", lambda p: ArraySlide(images[p.split("/")[-1]], mpp=0.25))
+    monkeypatch.setattr("cytocluster.detect.backends.build_backends", lambda cfg, dev: [ThresholdBackend()])
+    ov = [f"paths.root={tmp_path}", f"paths.project={tmp_path}/proj", f"paths.slide_dirs=[{slides}]",
+          "paths.geojson_dirs=[]", "run.tag=e2e", "run.num_workers=0", "run.device=cpu",
+          "detect.tile_px=512", "detect.overlap_px=200", "crops.shard_size=32",
+          "paths.cytofm_weights=null", "embed.batch_size=16", "embed.fp16=false", "embed.pooling=cls",
+          "batch.method=center", "batch.pca_dim=16",
+          "cluster.l1_method=kmeans", "cluster.l1_k=2", "cluster.knn=8", "cluster.bootstrap=2",
+          "cluster.min_cluster_size=4", "cluster.l2_min_cells=30", "cluster.l2_resolutions=[0.5,1.0]",
+          "cluster.subsample=60", "cluster.max_per_slide=30",
+          "rare.min_l1_size=10", "rare.knn=5", "rare.top_frac=0.1",
+          "review.purity_sample=10", "review.exemplars_typical=4", "review.exemplars_boundary=2",
+          "propagate.knn=5"]
+    args = [x for o in ov for x in ("-o", o)]
+    runner = CliRunner()
+
+    def run(*cmd):
+        r = runner.invoke(app, [*cmd, *args], catch_exceptions=False)
+        assert r.exit_code == 0, r.output
+        return r.output
+
+    return run, tmp_path / "proj" / "outputs" / "e2e"
+
+
+def test_full_pipeline(pipeline):
+    run, out = pipeline
+    assert "2 unique slides" in run("manifest", "--no-metadata")
+    man = pd.read_parquet(out / "manifest" / "manifest.parquet")
+    assert "case0" not in "".join(man.slide_uid)                   # pseudonymous ids only
+    for step in ["qc", "detect", "crops", "morph", "embed"]:
+        run(step)
+    n_cells = sum(len(pd.read_parquet(p)) for p in (out / "detect").glob("*.parquet"))
+    assert 70 <= n_cells <= 82
+    run("embed")                                                   # idempotent: skips finished slides
+    run("batch")
+    run("cluster")
+    cl = pd.read_parquet(out / "cluster" / "cells.parquet")
+    assert len(cl) == n_cells and cl.in_subsample.sum() == 60 and cl.l1.nunique() == 2
+    run("rare")
+    run("review-build")
+    bundle = out / "review" / "bundle"
+    for f in ["clusters.parquet", "exemplars.parquet", "purity_pool.parquet", "crop_index.parquet", "bundle.json"]:
+        assert (bundle / f).exists(), f
+    _exercise_app(out, bundle)
+    run("propagate")
+    lab = pd.read_parquet(out / "propagate" / "labels.parquet")
+    assert len(lab) == n_cells and lab.label.notna().mean() > 0.4
+    assert {"cluster", "propagated"} & set(lab.source)
+
+
+def _exercise_app(out, bundle):
+    from fastapi.testclient import TestClient
+
+    from cytocluster.config import PACKAGE_ROOT
+    from cytocluster.review.app import create_app, export_labels
+
+    db = out / "review" / "review.sqlite"
+    client = TestClient(create_app(str(bundle), str(db), str(PACKAGE_ROOT / "configs" / "taxonomy.yaml"),
+                                   batch_n=10))
+    H = {"X-Reviewer": "MF"}
+    assert client.get("/").status_code == 200
+    classes = [c["id"] for c in client.get("/api/taxonomy").json()["classes"]]
+    assert classes
+    r = client.post("/api/taxonomy", json={"id": "Test Class"}, headers=H)
+    assert r.status_code == 200, r.text
+    assert r.json()["id"] == "test_class"
+    l1 = client.get("/api/clusters", params={"level": "l1"}).json()
+    assert len(l1) == 2
+    cid = l1[0]["cluster"]
+    detail = client.get(f"/api/cluster/{cid}").json()
+    assert detail["exemplars"]["typical"] and detail["children"]
+    cell = detail["exemplars"]["typical"][0]
+    for kind, ctype in [("jpg", "image/jpeg"), ("mask.png", "image/png")]:
+        r = client.get(f"/img/{cell}.jpg", params={"kind": kind})
+        assert r.status_code == 200, (kind, r.text)
+        assert r.headers["content-type"] == ctype and len(r.content) > 100
+    # context crops exist only for cell groups; synthetic cells are singletons
+    assert client.get(f"/img/{cell}.jpg", params={"kind": "ctx.jpg"}).status_code == 404
+    assert client.get("/img/nope.jpg").status_code == 404
+    # purity before labelling is refused
+    assert client.post(f"/api/cluster/{cid}/purity", json={"cells": []}, headers=H).status_code == 400
+    st = client.post(f"/api/cluster/{cid}/label", json={"label": classes[0]}, headers=H).json()
+    assert st["label"] == classes[0] and st["decision"] == "more"
+    batch = client.get(f"/api/cluster/{cid}/purity_batch").json()["cells"]
+    assert 0 < len(batch) <= 10 and cell not in batch               # exemplars never reused for purity
+    st = client.post(f"/api/cluster/{cid}/purity", json={"cells": batch, "disagree": []}, headers=H).json()
+    assert st["n"] == len(batch) and st["agree"] == len(batch)
+    while st["decision"] == "more":                                  # keep sampling until the Wilson rule decides
+        b2 = client.get(f"/api/cluster/{cid}/purity_batch").json()["cells"]
+        if not b2:
+            break
+        st = client.post(f"/api/cluster/{cid}/purity", json={"cells": b2, "disagree": []}, headers=H).json()
+    assert st["decision"] == "accept"
+    assert set(client.get(f"/api/cluster/{cid}/purity_batch").json()["cells"]).isdisjoint(batch)
+    rare = client.get("/api/rare", params={"n": 5}).json()
+    assert rare["total"] > 0
+    rc = rare["cells"][0]["cell_id"]
+    assert client.post(f"/api/cell/{rc}/label", json={"label": "test_class"}, headers=H).json()["ok"]
+    assert client.get("/api/rare").json()["total"] == rare["total"] - 1
+    assert client.post(f"/api/cluster/{cid}/flag", json={"kind": "merge", "target": l1[1]["cluster"]},
+                       headers=H).json()["ok"]
+    csv = client.get("/api/export").text
+    assert "accepted" in csv and cid in csv
+    prog = client.get("/api/progress").json()
+    assert prog["accepted"].get("l1") == 1 and prog["cell_labels"] == 1
+    cluster_labels, cell_labels = export_labels(str(db))
+    assert cluster_labels == {cid: classes[0]} and cell_labels[rc] == "test_class"
+    audit = client.app.state.store.query("SELECT reviewer FROM audit")
+    assert audit and all(a["reviewer"] == "MF" for a in audit)
+    assert np.isfinite(st["lower"])

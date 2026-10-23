@@ -1,0 +1,73 @@
+"""Detector evaluation against partial ground-truth polygons (cx_20260513 QuPath annotations).
+
+GT is partial (only some cells annotated), so precision is computed only inside the annotated area
+(union of buffered GT polygons); recall is computed over all GT cells.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+from shapely import wkt as _wkt
+from shapely.ops import unary_union
+from shapely.strtree import STRtree
+
+
+def match(pred_polys: list, gt_polys: list, iou_thr: float = 0.5) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Greedy one-to-one matching by IoU. Returns (gt_matched_pred_idx[-1], gt_iou, pred_matched mask)."""
+    gt_match = np.full(len(gt_polys), -1)
+    gt_iou = np.zeros(len(gt_polys))
+    pred_used = np.zeros(len(pred_polys), dtype=bool)
+    if not pred_polys or not gt_polys:
+        return gt_match, gt_iou, pred_used
+    tree = STRtree(pred_polys)
+    pairs = []
+    for g, gp in enumerate(gt_polys):
+        for p in tree.query(gp):
+            p = int(p)
+            inter = gp.intersection(pred_polys[p]).area
+            if inter > 0:
+                pairs.append((inter / (gp.area + pred_polys[p].area - inter), g, p))
+    for iou, g, p in sorted(pairs, reverse=True):
+        if gt_match[g] >= 0 or pred_used[p]:
+            continue
+        if iou >= iou_thr:
+            gt_match[g] = p
+            gt_iou[g] = iou
+            pred_used[p] = True
+    return gt_match, gt_iou, pred_used
+
+
+def evaluate_slide(pred: pd.DataFrame, gt: pd.DataFrame, iou_thrs=(0.3, 0.5), region_buffer_px: float = 200.0) -> dict:
+    pp = [_wkt.loads(w) for w in pred.wkt] if len(pred) else []
+    gp = [_wkt.loads(w) for w in gt.wkt]
+    region = unary_union([g.buffer(region_buffer_px) for g in gp]) if gp else None
+    in_region = [p for p in pp if region is not None and region.contains(p.centroid)]
+    out = {"n_gt": len(gp), "n_pred_in_region": len(in_region)}
+    for thr in iou_thrs:
+        gm, giou, used = match(in_region, gp, thr)
+        tp = int((gm >= 0).sum())
+        rec = tp / max(len(gp), 1)
+        prec = tp / max(len(in_region), 1)
+        out[f"recall@{thr}"] = rec
+        out[f"precision@{thr}"] = prec
+        out[f"f1@{thr}"] = 2 * prec * rec / max(prec + rec, 1e-9)
+        out[f"mean_iou_tp@{thr}"] = float(giou[gm >= 0].mean()) if tp else 0.0
+    # centroid hit: GT centroid inside any predicted polygon
+    if pp:
+        tree = STRtree(pp)
+        hits = sum(1 for g in gp if len(tree.query(g.centroid, predicate="within")) > 0)
+    else:
+        hits = 0
+    out["centroid_recall"] = hits / max(len(gp), 1)
+    return out
+
+
+def gt_tiles(gt: pd.DataFrame, tile0: float, margin0: float = 256.0) -> pd.DataFrame:
+    """Level-0 tile origins covering the GT annotations (to evaluate without detecting whole slides)."""
+    cells = set()
+    for cx, cy in zip(gt.cx, gt.cy):
+        for x in range(int((cx - margin0) // tile0), int((cx + margin0) // tile0) + 1):
+            for y in range(int((cy - margin0) // tile0), int((cy + margin0) // tile0) + 1):
+                cells.add((x, y))
+    return pd.DataFrame([(x * tile0, y * tile0) for x, y in sorted(cells) if x >= 0 and y >= 0], columns=["x0", "y0"])

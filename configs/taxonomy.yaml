@@ -1,0 +1,65 @@
+# Working cell taxonomy (editable by the pathologist in the review app).
+# `prompts` are used for CONCH zero-shot cluster pre-naming; they are proposals only.
+# `maps_from` harmonises existing label sources into this taxonomy (PROVISIONAL until pathologist confirms).
+
+classes:
+  - id: squamous_superficial
+    group: squamous_benign
+    prompts: ["a superficial squamous cell with a small pyknotic nucleus and abundant pink cytoplasm on a Pap smear"]
+    maps_from: {sipakmed: [superficial_intermediate], herlev: [normal_superficial]}
+  - id: squamous_intermediate
+    group: squamous_benign
+    prompts: ["an intermediate squamous cell with a small round vesicular nucleus and abundant blue-green cytoplasm on a Pap smear"]
+    maps_from: {herlev: [normal_intermediate]}
+  - id: squamous_parabasal
+    group: squamous_benign
+    prompts: ["a parabasal squamous cell, small and round with dense cytoplasm, on a Pap smear"]
+    maps_from: {sipakmed: [parabasal]}
+  - id: squamous_metaplastic
+    group: squamous_benign
+    prompts: ["a squamous metaplastic cell with dense cytoplasm and cytoplasmic processes on a Pap smear"]
+    maps_from: {sipakmed: [metaplastic]}
+  - id: endocervical
+    group: glandular
+    prompts: ["endocervical columnar glandular cells in a honeycomb sheet on a Pap smear"]
+    maps_from: {herlev: [normal_columnar]}
+  - id: endometrial
+    group: glandular
+    prompts: ["a three-dimensional cluster of small endometrial cells on a Pap smear"]
+  - id: asc_us_lsil
+    group: squamous_abnormal
+    prompts: ["a koilocyte with perinuclear halo and enlarged hyperchromatic nucleus, low-grade squamous intraepithelial lesion"]
+    maps_from: {sipakmed: [koilocytotic], herlev: [light_dysplastic], geojson: [atypical], riva: [lsil, asc_us], honduras: [lsil]}
+  - id: asc_h_hsil
+    group: squamous_abnormal
+    prompts: ["a high-grade squamous intraepithelial lesion cell with high nuclear to cytoplasmic ratio and coarse chromatin"]
+    maps_from: {herlev: [moderate_dysplastic, severe_dysplastic, carcinoma_in_situ], geojson: [dysplasia], riva: [hsil, asc_h], honduras: [hsil]}
+  - id: dyskeratotic_scc
+    group: squamous_abnormal
+    prompts: ["a keratinizing dyskeratotic squamous cell with orangeophilic cytoplasm and irregular dark nucleus"]
+    maps_from: {sipakmed: [dyskeratotic], riva: [scc]}
+  - id: agc
+    group: glandular_abnormal
+    prompts: ["atypical glandular cells with enlarged nuclei and prominent nucleoli on a Pap smear"]
+  - id: neutrophil
+    group: inflammatory
+    prompts: ["neutrophils with segmented nuclei, inflammation on a Pap smear"]
+  - id: lymphocyte_histiocyte
+    group: inflammatory
+    prompts: ["lymphocytes or histiocytes on a Pap smear"]
+  - id: organism
+    group: organisms
+    prompts: ["Candida fungal pseudohyphae on a Pap smear", "Trichomonas vaginalis organisms on a Pap smear", "a clue cell covered with coccobacilli on a Pap smear"]
+  - id: rbc
+    group: non_cellular
+    prompts: ["red blood cells on a Pap smear"]
+  - id: debris_artifact
+    group: non_cellular
+    prompts: ["debris, mucus or an out-of-focus artifact on a Pap smear", "an empty background region of a slide"]
+  - id: benign_unspecified
+    group: squamous_benign
+    maps_from: {geojson: [benign], riva: [nilm], honduras: [nilm]}
+  - id: mixed
+    group: meta
+  - id: unknown
+    group: meta
