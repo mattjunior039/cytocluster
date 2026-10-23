@@ -9,6 +9,8 @@
 #   cluster : embed[array, final encoder] -> batch -> cluster -> rare -> name(GPU) -> review-build
 #   post    : the `cluster` phase without embed (re-run clustering on existing embeddings)
 #   recluster: `post` without batch (cluster -> rare + name -> review-build)
+#   relabel : cluster -> name -> review-build, keeping rare scores (rare uses L1 only; use after L2-only changes).
+#             RARE_JOB=<jobid> makes review-build also wait for a still-running rare job.
 #   all     : prep -> bench -> cluster  (SSL is submitted separately; it takes days)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -76,6 +78,12 @@ recluster() {  # cluster -> rare + name -> review-build on the existing batch-co
   n=$(sub "$c" $GPU --cpus-per-task=8 --mem=64G --time=$GPU_TIME -- name)
   sub "$r:$n" --cpus-per-task=16 --mem=96G --time=6:00:00 -- review-build
 }
+relabel() {
+  local c n
+  c=$(sub "${1:-}" --cpus-per-task=24 --mem=128G --time=12:00:00 -- cluster)
+  n=$(sub "$c" $GPU --cpus-per-task=8 --mem=64G --time=$GPU_TIME -- name)
+  sub "$n${RARE_JOB:+:$RARE_JOB}" --cpus-per-task=16 --mem=96G --time=6:00:00 -- review-build
+}
 sslphase() {
   local e c
   e=$(sub "${1:-}" $GPU --array="$ARRAY_GPU" --cpus-per-task=8 --mem=48G --time=$GPU_TIME -- embed -o embed.encoder=cytofm)
@@ -91,7 +99,8 @@ case "$PHASE" in
   cluster) cluster ;;
   post)    post ;;
   recluster) recluster ;;
+  relabel) relabel ;;
   all)     j=$(prep); j=$(bench "$j"); cluster "$j" ;;
-  *) sed -n 2,12p "$0"; exit 1 ;;
+  *) sed -n 2,14p "$0"; exit 1 ;;
 esac
 echo "submitted; monitor with: squeue -u \$USER ; logs in $PROJECT/logs/"
