@@ -28,8 +28,13 @@ print(n)
 PY
 )}"
 ARRAY_CPU="0-$(( N_SLIDES < 50 ? N_SLIDES-1 : 49 ))%50"   # tasks round-robin over slides
-ARRAY_GPU="0-$(( N_SLIDES < 8 ? N_SLIDES-1 : 7 ))%8"       # be polite on shared GPUs
-GPU="--partition=gpuq --gres=gpu:1"
+# GPU: gpuq is small, gpu_preempt has idle cards but an 8 h limit and may requeue a task. Per-slide outputs are
+# skipped when present, so a requeued task only redoes its current slide. More tasks => each fits in 8 h.
+GPU_TASKS="${GPU_TASKS:-32}"; GPU_MAX="${GPU_MAX:-8}"                 # array size / max concurrent (be polite)
+ARRAY_GPU="0-$(( N_SLIDES < GPU_TASKS ? N_SLIDES-1 : GPU_TASKS-1 ))%$GPU_MAX"
+GPU_PARTITION="${GPU_PARTITION:-gpuq,gpu_preempt}"
+GPU="--partition=$GPU_PARTITION --gres=gpu:1 --requeue"
+GPU_TIME="${GPU_TIME:-8:00:00}"
 ACCT=${SBATCH_ACCOUNT:+--account=$SBATCH_ACCOUNT}
 
 sub() {  # sub <dep jobid or ""> <sbatch opts...> -- <cytocluster cmd...>
@@ -43,32 +48,32 @@ prep() {
   local j0 j1 j2 j3 j4
   j0=$(sub "${1:-}" --cpus-per-task=4 --mem=8G --time=4:00:00 -- manifest)
   j1=$(sub "$j0" --array="$ARRAY_CPU" --cpus-per-task=4 --mem=16G -- qc)
-  j2=$(sub "$j1" $GPU --array="$ARRAY_GPU" --cpus-per-task=8 --mem=48G --time=48:00:00 -- detect)
+  j2=$(sub "$j1" $GPU --array="$ARRAY_GPU" --cpus-per-task=8 --mem=48G --time=$GPU_TIME -- detect)
   j3=$(sub "$j2" --array="$ARRAY_CPU" --cpus-per-task=4 --mem=16G -- crops)
   j4=$(sub "$j3" --array="$ARRAY_CPU" --cpus-per-task=4 --mem=16G -- morph)
   j5=$(sub "$j3" --cpus-per-task=4 --mem=32G -- labels)
   echo "$j4:$j5"
 }
-bench() { sub "${1:-}" $GPU --cpus-per-task=8 --mem=64G --time=48:00:00 -- bench; }
+bench() { sub "${1:-}" $GPU --cpus-per-task=8 --mem=64G --time=$GPU_TIME -- bench; }
 cluster() {
   local e b c r n
-  e=$(sub "${1:-}" $GPU --array="$ARRAY_GPU" --cpus-per-task=8 --mem=48G -- embed)
+  e=$(sub "${1:-}" $GPU --array="$ARRAY_GPU" --cpus-per-task=8 --mem=48G --time=$GPU_TIME -- embed)
   b=$(sub "$e" --cpus-per-task=16 --mem=192G -- batch)
   c=$(sub "$b" --cpus-per-task=32 --mem=256G --time=48:00:00 -- cluster)
   r=$(sub "$c" --cpus-per-task=32 --mem=256G -- rare)
-  n=$(sub "$c" $GPU --cpus-per-task=8 --mem=64G -- name)
+  n=$(sub "$c" $GPU --cpus-per-task=8 --mem=64G --time=$GPU_TIME -- name)
   sub "$r:$n" --cpus-per-task=16 --mem=192G -- review-build
 }
 sslphase() {
   local e c
-  e=$(sub "${1:-}" $GPU --array="$ARRAY_GPU" --cpus-per-task=8 --mem=48G -- embed -o embed.encoder=cytofm)
+  e=$(sub "${1:-}" $GPU --array="$ARRAY_GPU" --cpus-per-task=8 --mem=48G --time=$GPU_TIME -- embed -o embed.encoder=cytofm)
   c=$(sub "$e" --cpus-per-task=32 --mem=256G -- curate)
   sbatch --parsable $ACCT --dependency=afterok:"$c" "$HERE/ssl.sbatch" "${ARGS[@]}"
 }
 
 case "$PHASE" in
   prep)    prep ;;
-  deteval) sub "" $GPU --cpus-per-task=8 --mem=48G -- detect-eval ;;
+  deteval) sub "" $GPU --cpus-per-task=8 --mem=48G --time=$GPU_TIME -- detect-eval ;;
   bench)   bench ;;
   ssl)     sslphase ;;
   cluster) cluster ;;

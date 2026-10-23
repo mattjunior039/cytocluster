@@ -49,6 +49,12 @@ Every step writes `outputs/<tag>/_manifests/<step>_*.json`, which records the gi
 | batch, cluster, rare | CPU, 192–256 GB | FAISS HNSW for more than 200k cells; clustering runs on a 1M-cell stratified subsample |
 | ssl | 1–4 GPUs, 7 days | `sbatch --gres=gpu:4 slurm/ssl.sbatch -o run.tag=v1` uses DDP through torchrun |
 
+GPU steps go to `gpuq,gpu_preempt` with `--requeue` and an 8 h limit (gpu_preempt's maximum). The
+GPU array has up to `GPU_TASKS=32` tasks, with at most `GPU_MAX=8` running at once. Each task handles
+about 6 slides on the full cohort, and slides that are already finished are skipped. Override with
+`GPU_PARTITION=gpuq GPU_TIME=48:00:00`. The `free` account is capped at 32 CPUs for all of your running
+jobs combined, so jobs show `AssocGrpCpuLimit` while they wait.
+
 ## 3. Review app over an SSH tunnel
 ```bash
 srun --cpus-per-task=4 --mem=32G --time=8:00:00 --pty bash   # interactive job (not the submit node)
