@@ -8,9 +8,11 @@ All cells are then mapped to (L1, L2) by kNN ingest from the subsample.
 from __future__ import annotations
 
 import logging
+import os
 
 import numpy as np
 import pandas as pd
+from joblib import Parallel, delayed
 from sklearn.metrics import adjusted_rand_score
 
 from cytocluster.cluster.graph import ingest, kmeans, knn, leiden, relabel_by_size
@@ -39,16 +41,25 @@ def cluster_once(Z: np.ndarray, method: str, k_or_res: float, knn_k: int, seed: 
     return leiden(idx, sim, k_or_res, seed)
 
 
+def _cluster_sub(Z: np.ndarray, sub: np.ndarray, method: str, param: float, knn_k: int, seed: int) -> np.ndarray:
+    return cluster_once(Z[sub], method, param, knn_k, seed)
+
+
+def n_jobs_default() -> int:
+    return max(1, int(os.environ.get("SLURM_CPUS_PER_TASK") or os.cpu_count() or 1))
+
+
 def bootstrap_stability(Z: np.ndarray, ref: np.ndarray, method: str, param: float, knn_k: int, B: int,
-                        frac: float, seed: int) -> tuple[float, dict]:
+                        frac: float, seed: int, n_jobs: int = 1) -> tuple[float, dict]:
     """Mean ARI between the reference partition and partitions of bootstrap subsamples (on shared cells),
-    plus per-cluster mean best-match Jaccard (Hennig 2007)."""
+    plus per-cluster mean best-match Jaccard (Hennig 2007). Bootstraps run in parallel if ``n_jobs`` > 1."""
     rng = np.random.default_rng(seed)
+    subs = [np.sort(rng.choice(len(Z), int(frac * len(Z)), replace=False)) for _ in range(B)]
+    jobs = [delayed(_cluster_sub)(Z, sub, method, param, knn_k, seed + 1000 + b) for b, sub in enumerate(subs)]
+    labs = Parallel(n_jobs=min(n_jobs, B))(jobs) if n_jobs > 1 and B > 1 else [f(*a, **k) for f, a, k in jobs]
     aris = []
     jac = {c: [] for c in np.unique(ref)}
-    for b in range(B):
-        sub = np.sort(rng.choice(len(Z), int(frac * len(Z)), replace=False))
-        lab = cluster_once(Z[sub], method, param, knn_k, seed + 1000 + b)
+    for sub, lab in zip(subs, labs):
         r = ref[sub]
         aris.append(adjusted_rand_score(r, lab))
         ct = pd.crosstab(r, lab)
@@ -76,50 +87,68 @@ def merge_small(Z: np.ndarray, lab: np.ndarray, min_size: int) -> np.ndarray:
             lab[m] = big[np.argmin(d)]
 
 
-def fit_hierarchy(Z: np.ndarray, cfg) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Cluster the subsample. Returns (per-cell labels, per-cluster stability table, L2 resolution sweep)."""
+def _fit_l2(Zm: np.ndarray, name: str, resolutions, knn_k: int, min_size: int, B: int, frac: float,
+            target: float, seed: int) -> tuple[list, list, list]:
+    """L2 resolution sweep inside one L1 cluster -> (labels, stability rows, sweep rows)."""
+    best, sweep_rows = None, []
+    for res in resolutions:
+        lab = merge_small(Zm, cluster_once(Zm, "leiden", res, knn_k, seed), min_size)
+        k = len(np.unique(lab))
+        if k <= 1:
+            sweep_rows.append({"l1": name, "res": res, "k": k, "ari": 1.0})
+            continue
+        ari, jac = bootstrap_stability(Zm, lab, "leiden", res, knn_k, B, frac, seed)
+        sweep_rows.append({"l1": name, "res": res, "k": k, "ari": ari})
+        if ari >= target:
+            best = (res, relabel_by_size(lab), ari, jac)
+    if best is None:
+        return [f"{name}.00"] * len(Zm), [{"level": 2, "cluster": f"{name}.00", "jaccard": np.nan,
+                                            "level_ari": np.nan, "size": len(Zm)}], sweep_rows
+    res, lab, ari, jac = best
+    stab = [{"level": 2, "cluster": f"{name}.{x:02d}", "jaccard": jac.get(x, np.nan), "level_ari": ari,
+             "size": int((lab == x).sum()), "resolution": res} for x in np.unique(lab)]
+    return [f"{name}.{x:02d}" for x in lab], stab, sweep_rows
+
+
+def fit_hierarchy(Z: np.ndarray, cfg, n_jobs: int | None = None) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Cluster the subsample. Returns (per-cell labels, per-cluster stability table, L2 resolution sweep).
+
+    Leiden is single-threaded, so independent runs (L1 bootstraps; the L2 sweeps of different L1 clusters) are
+    spread over ``n_jobs`` processes (default: SLURM_CPUS_PER_TASK). Results do not depend on ``n_jobs``."""
     c = cfg.cluster
     seed = int(cfg.run.seed)
+    n_jobs = n_jobs or n_jobs_default()
     method = c.l1_method
     p1 = c.l1_k if method == "kmeans" else c.l1_resolution
     l1 = relabel_by_size(merge_small(Z, cluster_once(Z, method, p1, c.knn, seed), c.min_cluster_size))
-    ari1, jac1 = bootstrap_stability(Z, l1, method, p1, c.knn, c.bootstrap, c.bootstrap_frac, seed)
+    log.info("L1: %d clusters; running %d bootstraps on %d workers", len(np.unique(l1)), c.bootstrap, n_jobs)
+    ari1, jac1 = bootstrap_stability(Z, l1, method, p1, c.knn, c.bootstrap, c.bootstrap_frac, seed, n_jobs)
     log.info("L1: %d clusters, bootstrap ARI %.3f", len(np.unique(l1)), ari1)
     stab = [{"level": 1, "cluster": f"C{a:02d}", "jaccard": jac1[a], "level_ari": ari1, "size": int((l1 == a).sum())}
             for a in np.unique(l1)]
     l2 = np.empty(len(Z), dtype=object)
-    sweep_rows = []
+    todo = []
     for a in np.unique(l1):
         m = np.flatnonzero(l1 == a)
-        name = f"C{a:02d}"
         if len(m) < c.l2_min_cells:
-            l2[m] = f"{name}.00"
-            continue
-        Zm = Z[m]
-        best = None
-        for res in c.l2_resolutions:
-            lab = merge_small(Zm, cluster_once(Zm, "leiden", res, c.knn, seed), c.min_cluster_size)
-            k = len(np.unique(lab))
-            if k <= 1:
-                sweep_rows.append({"l1": name, "res": res, "k": k, "ari": 1.0})
-                continue
-            ari, jac = bootstrap_stability(Zm, lab, "leiden", res, c.knn, max(3, c.bootstrap // 2), c.bootstrap_frac, seed)
-            sweep_rows.append({"l1": name, "res": res, "k": k, "ari": ari})
-            if ari >= c.stability_target:
-                best = (res, relabel_by_size(lab), ari, jac)
-        if best is None:
-            l2[m] = f"{name}.00"
-            stab.append({"level": 2, "cluster": f"{name}.00", "jaccard": np.nan, "level_ari": np.nan, "size": len(m)})
+            l2[m] = f"C{a:02d}.00"
         else:
-            res, lab, ari, jac = best
-            l2[m] = [f"{name}.{x:02d}" for x in lab]
-            for x in np.unique(lab):
-                stab.append({"level": 2, "cluster": f"{name}.{x:02d}", "jaccard": jac.get(x, np.nan), "level_ari": ari,
-                             "size": int((lab == x).sum()), "resolution": res})
-        log.info("L2 %s: %d sub-clusters", name, len(set(l2[m])))
+            todo.append((a, m))
+    todo.sort(key=lambda t: -len(t[1]))  # largest first for better load balance
+    args = (list(c.l2_resolutions), c.knn, c.min_cluster_size, max(3, c.bootstrap // 2), c.bootstrap_frac,
+            c.stability_target, seed)
+    jobs = [delayed(_fit_l2)(Z[m], f"C{a:02d}", *args) for a, m in todo]
+    outs = Parallel(n_jobs=n_jobs)(jobs) if n_jobs > 1 and len(jobs) > 1 else [f(*a, **k) for f, a, k in jobs]
+    sweep_rows = []
+    for (a, m), (lab, st, sw) in sorted(zip(todo, outs), key=lambda t: t[0][0]):
+        l2[m] = lab
+        stab += st
+        sweep_rows += sw
+        log.info("L2 C%02d: %d sub-clusters", a, len(set(lab)))
     cells = pd.DataFrame({"l1": [f"C{a:02d}" for a in l1], "l2": l2})
     sweep = pd.DataFrame(sweep_rows, columns=["l1", "res", "k", "ari"])
-    return cells, pd.DataFrame(stab), sweep
+    stab = pd.DataFrame(stab).sort_values(["level", "cluster"], kind="stable").reset_index(drop=True)
+    return cells, stab, sweep
 
 
 def assign_all(Z_ref: np.ndarray, ref_labels: pd.DataFrame, Z_all: np.ndarray, k: int = 15) -> pd.DataFrame:

@@ -32,7 +32,11 @@ def test_fit_hierarchy_and_assign(blobs, cfg):
     X, y = blobs
     Z = l2norm(X)
     cfg.cluster.l1_k = 4
-    cells, stab, sweep = fit_hierarchy(Z, cfg)
+    cells, stab, sweep = fit_hierarchy(Z, cfg, n_jobs=1)
+    cells2, stab2, sweep2 = fit_hierarchy(Z, cfg, n_jobs=2)  # parallel runs must give identical results
+    pd.testing.assert_frame_equal(cells, cells2)
+    pd.testing.assert_frame_equal(stab, stab2)
+    pd.testing.assert_frame_equal(sweep, sweep2)
     assert {"l1", "res", "k", "ari"} <= set(sweep.columns)
     assert adjusted_rand_score(y, cells.l1) > 0.9
     assert cells.l2.str.match(r"^C\d\d\.\d\d$").all()

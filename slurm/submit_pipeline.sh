@@ -7,6 +7,7 @@
 #   bench   : encoder benchmark (GPU)
 #   ssl     : embed base CytoFM[array] -> curate -> ssl (GPU, long)
 #   cluster : embed[array, final encoder] -> batch -> cluster -> rare -> name(GPU) -> review-build
+#   post    : the `cluster` phase without embed (re-run clustering on existing embeddings)
 #   all     : prep -> bench -> cluster  (SSL is submitted separately; it takes days)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -57,9 +58,13 @@ prep() {
 }
 bench() { sub "${1:-}" $GPU --cpus-per-task=8 --mem=64G --time=$GPU_TIME -- bench; }
 cluster() {
-  local e b c r n
+  local e
   e=$(sub "${1:-}" $GPU --array="$ARRAY_GPU" --cpus-per-task=8 --mem=48G --time=$GPU_TIME -- embed)
-  b=$(sub "$e" --cpus-per-task=16 --mem=192G -- batch)
+  post "$e"
+}
+post() {  # everything after embedding; re-runnable on its own
+  local b c r n
+  b=$(sub "${1:-}" --cpus-per-task=16 --mem=192G -- batch)
   c=$(sub "$b" --cpus-per-task=24 --mem=192G --time=48:00:00 -- cluster)
   r=$(sub "$c" --cpus-per-task=24 --mem=192G -- rare)
   n=$(sub "$c" $GPU --cpus-per-task=8 --mem=64G --time=$GPU_TIME -- name)
@@ -78,6 +83,7 @@ case "$PHASE" in
   bench)   bench ;;
   ssl)     sslphase ;;
   cluster) cluster ;;
+  post)    post ;;
   all)     j=$(prep); j=$(bench "$j"); cluster "$j" ;;
   *) sed -n 2,12p "$0"; exit 1 ;;
 esac
