@@ -540,7 +540,7 @@ def name(config: str = ConfigOpt, overrides: list[str] = OverOpt, per_cluster: i
     cfg, _ = _setup("name", config, overrides)
     dev = get_device(cfg.run.device)
     cl = pd.read_parquet(outputs_dir(cfg, "cluster") / "cells.parquet")
-    sample = cl.groupby("l2", group_keys=False).apply(lambda g: g.sample(min(len(g), per_cluster), random_state=0))
+    sample = cl.sample(frac=1.0, random_state=0).groupby("l2", sort=False).head(per_cluster)
     idx = _crop_index(cfg, sample.slide_uid.unique()).merge(sample[["cell_id", "l1", "l2"]], on="cell_id")
     wrapper, info = build_encoder("conch", cfg)
     clip = wrapper.model.to(dev).eval()
