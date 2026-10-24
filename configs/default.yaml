@@ -130,6 +130,7 @@ ssl:
   ckpt_every: 1000
   early_stop_patience: 5
   curated_size: 2000000       # cells selected by balanced hierarchical k-means for SSL
+  curate_pool: 8000000        # slide-balanced cells (embeddings loaded) that curation selects from
 
 batch:
   method: auto                # auto | none | center | harmony
@@ -162,6 +163,7 @@ rare:
   knn: 20
   top_frac: 0.002
   min_l1_size: 200
+  ref_max: 1000000            # larger L1 clusters / the global score: scored against a random reference sample
 
 atypia:
   public: [herlev, sipakmed, riva]  # offered to the probe; kept only if leave-one-slide-out AUROC improves

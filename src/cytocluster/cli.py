@@ -90,54 +90,14 @@ def _embed_name(cfg) -> str:
     return cfg.embed.get("name") or (cfg.embed.encoder + ("-adapted" if cfg.embed.checkpoint else ""))
 
 
-def _load_slide_embeddings(cfg, name: str) -> tuple[pd.DataFrame, np.ndarray]:
-    if "+" in name:
-        return _load_combined_embeddings(cfg, name.split("+"))
-    from cytocluster.embed.extract import load_embeddings
+def _load_slide_embeddings(cfg, name: str):
+    """Lazy per-slide embeddings (``SlideEmbeddings``); ``a+b`` = per-encoder L2-normalised concatenation."""
+    from cytocluster.embed.access import SlideEmbeddings
 
-    d = outputs_dir(cfg, "embed", name)
-    ids, embs = [], []
-    for f in sorted(d.glob("*.ids.parquet")):
-        uid = f.name.split(".")[0]
-        i, e = load_embeddings(str(d / uid), mmap=True)
-        ids.append(pd.DataFrame({"cell_id": i.values, "slide_uid": uid}))
-        embs.append(e)
-    if not ids:
-        raise typer.BadParameter(f"no embeddings in {d}")
-    return pd.concat(ids, ignore_index=True), np.concatenate(embs)  # stored dtype (float16); upcast per chunk
-
-
-def _load_combined_embeddings(cfg, names: list[str]) -> tuple[pd.DataFrame, np.ndarray]:
-    """Equal-weight concatenation of per-encoder L2-normalised embeddings (rows matched on cell_id per slide),
-    streamed slide by slide into one float16 array so two large encoders fit in memory."""
-    from cytocluster.embed.extract import load_embeddings
-    from cytocluster.utils.common import l2norm
-
-    dirs = [outputs_dir(cfg, "embed", n) for n in names]
-    uids = sorted(set.intersection(*[{f.name.split(".")[0] for f in d.glob("*.ids.parquet")} for d in dirs]))
-    if not uids:
-        raise typer.BadParameter(f"no slides embedded by all of {names}")
-    plan = []
-    for uid in uids:
-        ids = [pd.read_parquet(d / f"{uid}.ids.parquet").cell_id.to_numpy() for d in dirs]
-        common = pd.Index(ids[0]).intersection(pd.Index(ids[1]))
-        for i in ids[2:]:
-            common = common.intersection(pd.Index(i))
-        plan.append((uid, common, ids))
-    dims = [load_embeddings(str(d / uids[0]), mmap=True)[1].shape[1] for d in dirs]
-    X = np.empty((sum(len(c) for _, c, _ in plan), sum(dims)), np.float16)
-    cells, row = [], 0
-    for uid, common, ids in plan:
-        col = 0
-        for d, i, dim in zip(dirs, ids, dims):
-            e = load_embeddings(str(d / uid), mmap=True)[1]
-            pos = pd.Series(np.arange(len(i)), index=i).loc[common].to_numpy()
-            X[row: row + len(common), col: col + dim] = l2norm(np.asarray(e[np.sort(pos)], np.float32)[np.argsort(np.argsort(pos))])
-            col += dim
-        cells.append(pd.DataFrame({"cell_id": np.asarray(common), "slide_uid": uid}))
-        row += len(common)
-    log.info("combined embeddings %s: %s", "+".join(names), X.shape)
-    return pd.concat(cells, ignore_index=True), X
+    try:
+        return SlideEmbeddings([outputs_dir(cfg, "embed", n) for n in name.split("+")])
+    except FileNotFoundError as e:
+        raise typer.BadParameter(str(e)) from e
 
 
 def _batch_outputs(cfg, name: str | None = None) -> tuple[pd.DataFrame, np.ndarray]:
@@ -445,16 +405,18 @@ def embed(config: str = ConfigOpt, overrides: list[str] = OverOpt, force: bool =
 def curate(config: str = ConfigOpt, overrides: list[str] = OverOpt,
            source: str = typer.Option(None, help="embedding name used for curation (default: embed.encoder)")):
     """Balanced hierarchical-k-means selection of cells for SSL (DINOv2-style data curation)."""
+    from cytocluster.cluster.hier import stratified_subsample
     from cytocluster.ssl.curate import curate as _curate
     from cytocluster.utils.common import l2norm
 
     cfg, _ = _setup("curate", config, overrides)
-    cells, X = _load_slide_embeddings(cfg, source or cfg.embed.encoder)
-    keep = _curate(l2norm(np.asarray(X, np.float32)), int(min(cfg.ssl.curated_size, len(X))), cfg.run.seed)
-    sel = cells.iloc[keep]
+    emb = _load_slide_embeddings(cfg, source or cfg.embed.encoder)
+    pool = stratified_subsample(emb.cells, int(min(cfg.ssl.curate_pool, len(emb))), seed=cfg.run.seed)
+    keep = _curate(l2norm(emb.take(pool)), int(min(cfg.ssl.curated_size, len(pool))), cfg.run.seed)
+    sel = emb.cells.iloc[pool[keep]]
     idx = _crop_index(cfg).merge(sel[["cell_id"]], on="cell_id")
     p = atomic_write_parquet(idx, outputs_dir(cfg, "ssl") / "curated_index.parquet")
-    typer.echo(f"curated {len(idx)} / {len(X)} cells from {idx.slide_uid.nunique()} slides -> {p}")
+    typer.echo(f"curated {len(idx)} / {len(emb)} cells from {idx.slide_uid.nunique()} slides -> {p}")
 
 
 @app.command()
@@ -489,7 +451,8 @@ def batch(config: str = ConfigOpt, overrides: list[str] = OverOpt, fit_n: int = 
 
     cfg, _ = _setup("batch", config, overrides)
     name = _embed_name(cfg)
-    cells, X = _load_slide_embeddings(cfg, name)
+    emb = _load_slide_embeddings(cfg, name)
+    cells = emb.cells.copy()
     man = _manifest(cfg)
     key = cfg.batch.key if cfg.batch.key in man else "slide_uid"
     cells["batch"] = cells.slide_uid.map(dict(zip(man.slide_uid, man[key].astype(str))))
@@ -501,16 +464,25 @@ def batch(config: str = ConfigOpt, overrides: list[str] = OverOpt, fit_n: int = 
     if "label" in cells:
         sub = np.union1d(sub, np.flatnonzero(cells.label.notna().to_numpy()))
     b = cells.batch.to_numpy()
+    X_sub = emb.take(sub)
     method = cfg.batch.method
     d = outputs_dir(cfg, "batch", name)
     if method == "auto":
         labs = cells.label.to_numpy()[sub] if "label" in cells else None
-        method, rows = choose_method(np.asarray(X[sub], np.float32), b[sub], labs, int(cfg.batch.pca_dim), cfg.run.seed)
+        method, rows = choose_method(X_sub, b[sub], labs, int(cfg.batch.pca_dim), cfg.run.seed)
         pd.DataFrame(rows).to_csv(d / "method_selection.csv", index=False)
-    bm: BatchModel = fit_batch_model(np.asarray(X[sub], np.float32), b[sub], method, int(cfg.batch.pca_dim), cfg.run.seed)
+    bm: BatchModel = fit_batch_model(X_sub, b[sub], method, int(cfg.batch.pca_dim), cfg.run.seed)
     bm.save(d / "model.pkl")
-    Z = np.concatenate([bm.transform(np.asarray(X[s: s + 500_000], np.float32), b[s: s + 500_000]) for s in range(0, len(X), 500_000)])
-    np.save(d / "Z.npy", Z.astype(np.float32))
+    del X_sub
+    Z = None  # written slide by slide into a .npy memmap: cohort-scale embeddings never sit in memory at once
+    tmp = d / "Z.tmp.npy"
+    for start, X in emb:
+        z = bm.transform(X, b[start: start + len(X)]).astype(np.float32)
+        if Z is None:
+            Z = np.lib.format.open_memmap(tmp, mode="w+", dtype=np.float32, shape=(len(emb), z.shape[1]))
+        Z[start: start + len(z)] = z
+    Z.flush()
+    os.replace(tmp, d / "Z.npy")
     atomic_write_parquet(cells.drop(columns=["label"], errors="ignore"), d / "cells.parquet")
     typer.echo(f"batch method={method}; Z {Z.shape} -> {d}")
 
@@ -657,19 +629,19 @@ def atypia(config: str = ConfigOpt, overrides: list[str] = OverOpt, force: bool 
         df = sets[s].assign(y=lambda t, s=s: t.label.map(PUBLIC_MAP[s])).dropna(subset=["y"]).reset_index(drop=True)
         X_pub.append(emb(s, df, native=True))
         y_pub.append(df.y.to_numpy(object))
-    cells, X = _load_slide_embeddings(cfg, name)
+    emb = _load_slide_embeddings(cfg, name)
+    cells = emb.cells
     pp = outputs_dir(cfg, "labels") / "proxy.parquet"
     labelled = set(pd.read_parquet(pp).cell_id) if pp.exists() else set()
     pool = np.flatnonzero(~cells.cell_id.isin(labelled).to_numpy())
     bg = pool[stratified_subsample(cells.iloc[pool], int(a.n_background), seed=cfg.run.seed)]
-    model, res, oof = fit_atypia(X_lab, y_lab, lab.group.astype(str).to_numpy(), l2norm(np.asarray(X[bg], np.float32)),
+    model, res, oof = fit_atypia(X_lab, y_lab, lab.group.astype(str).to_numpy(), l2norm(emb.take(bg)),
                                  np.vstack(X_pub) if X_pub else None, np.concatenate(y_pub) if y_pub else None,
                                  tuple(a.C_grid))
     res.to_csv(d / "loso.csv", index=False)
     atomic_write_parquet(lab[["cell_id", "slide_uid", "label"]].assign(oof_atypia=oof), d / "loso_oof.parquet")
     joblib.dump(model, d / "probe.joblib")
-    sc = pd.concat([score_cells(model, l2norm(np.asarray(X[s: s + 500_000], np.float32))) for s in range(0, len(X), 500_000)],
-                   ignore_index=True)
+    sc = pd.concat([score_cells(model, l2norm(X)) for _, X in emb], ignore_index=True)
     sc.insert(0, "cell_id", cells.cell_id.values)
     atomic_write_parquet(sc, d / "atypia.parquet")
     sel = res[res.selected].iloc[0]

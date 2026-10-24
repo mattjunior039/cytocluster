@@ -322,9 +322,30 @@ def test_combined_embeddings(tmp_path):
         np.save(d / "S1.npy", e)
         pd.DataFrame({"cell_id": ids}).to_parquet(d / "S1.ids.parquet")
         full[name] = dict(zip(ids, e))
-    cells, X = _load_slide_embeddings(cfg, "a+b")
-    assert X.shape == (3, 10) and X.dtype == np.float16 and set(cells.cell_id) == {"c0", "c1", "c3"}
+    emb = _load_slide_embeddings(cfg, "a+b")
+    cells, X = emb.cells, emb.take(np.arange(len(emb)))
+    assert X.shape == (3, 10) and emb.shape == (3, 10) and set(cells.cell_id) == {"c0", "c1", "c3"}
+    np.testing.assert_allclose(emb.take([2, 0]), X[[2, 0]])
+    np.testing.assert_allclose(next(iter(emb))[1], X)
     for k, cid in enumerate(cells.cell_id):
         for name, sl in (("a", slice(0, 4)), ("b", slice(4, 10))):
             v = full[name][cid]
             np.testing.assert_allclose(X[k, sl], v / np.linalg.norm(v), atol=2e-3)
+
+
+def test_rare_reference_mode_matches_full():
+    from cytocluster.rare.score import score_block, score_block_ref
+    from cytocluster.utils.common import l2norm
+
+    rng = np.random.default_rng(0)
+    centers = rng.normal(size=(5, 16))
+    Z = centers[rng.integers(0, 5, 3000)] + rng.normal(size=(3000, 16)) * 0.15
+    Z[:10] = rng.normal(size=(10, 16))  # isolated outliers between the tight clusters
+    Z = l2norm(Z.astype(np.float32))
+    full = score_block(Z, None, ["knn_dist", "lof", "iforest"], 10)
+    ref_all = score_block_ref(Z, ["knn_dist", "lof", "iforest"], 10, ref_n=len(Z), chunk=700)
+    assert np.corrcoef(full["knn_dist"], ref_all["knn_dist"])[0, 1] > 0.99
+    assert np.corrcoef(full["lof"], ref_all["lof"])[0, 1] > 0.95
+    sub = score_block(Z, None, ["knn_dist", "lof", "iforest"], 10, ref_max=1000)
+    for m in ("knn_dist", "lof"):
+        assert len(set(np.argsort(-sub[m])[:20]) & set(range(10))) >= 8, m
