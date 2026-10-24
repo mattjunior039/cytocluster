@@ -23,7 +23,7 @@ import numpy as np
 import pandas as pd
 import typer
 
-from cytocluster.config import load_config, outputs_dir, to_yaml
+from cytocluster.config import load_config, outputs_dir, review_db, to_yaml
 from cytocluster.utils.common import (
     array_slice,
     atomic_write_parquet,
@@ -91,6 +91,8 @@ def _embed_name(cfg) -> str:
 
 
 def _load_slide_embeddings(cfg, name: str) -> tuple[pd.DataFrame, np.ndarray]:
+    if "+" in name:
+        return _load_combined_embeddings(cfg, name.split("+"))
     from cytocluster.embed.extract import load_embeddings
 
     d = outputs_dir(cfg, "embed", name)
@@ -103,6 +105,39 @@ def _load_slide_embeddings(cfg, name: str) -> tuple[pd.DataFrame, np.ndarray]:
     if not ids:
         raise typer.BadParameter(f"no embeddings in {d}")
     return pd.concat(ids, ignore_index=True), np.concatenate(embs)
+
+
+def _load_combined_embeddings(cfg, names: list[str]) -> tuple[pd.DataFrame, np.ndarray]:
+    """Equal-weight concatenation of per-encoder L2-normalised embeddings (rows matched on cell_id per slide),
+    streamed slide by slide into one float16 array so two large encoders fit in memory."""
+    from cytocluster.embed.extract import load_embeddings
+    from cytocluster.utils.common import l2norm
+
+    dirs = [outputs_dir(cfg, "embed", n) for n in names]
+    uids = sorted(set.intersection(*[{f.name.split(".")[0] for f in d.glob("*.ids.parquet")} for d in dirs]))
+    if not uids:
+        raise typer.BadParameter(f"no slides embedded by all of {names}")
+    plan = []
+    for uid in uids:
+        ids = [pd.read_parquet(d / f"{uid}.ids.parquet").cell_id.to_numpy() for d in dirs]
+        common = pd.Index(ids[0]).intersection(pd.Index(ids[1]))
+        for i in ids[2:]:
+            common = common.intersection(pd.Index(i))
+        plan.append((uid, common, ids))
+    dims = [load_embeddings(str(d / uids[0]), mmap=True)[1].shape[1] for d in dirs]
+    X = np.empty((sum(len(c) for _, c, _ in plan), sum(dims)), np.float16)
+    cells, row = [], 0
+    for uid, common, ids in plan:
+        col = 0
+        for d, i, dim in zip(dirs, ids, dims):
+            e = load_embeddings(str(d / uid), mmap=True)[1]
+            pos = pd.Series(np.arange(len(i)), index=i).loc[common].to_numpy()
+            X[row: row + len(common), col: col + dim] = l2norm(np.asarray(e[np.sort(pos)], np.float32)[np.argsort(np.argsort(pos))])
+            col += dim
+        cells.append(pd.DataFrame({"cell_id": np.asarray(common), "slide_uid": uid}))
+        row += len(common)
+    log.info("combined embeddings %s: %s", "+".join(names), X.shape)
+    return pd.concat(cells, ignore_index=True), X
 
 
 def _batch_outputs(cfg, name: str | None = None) -> tuple[pd.DataFrame, np.ndarray]:
@@ -470,11 +505,11 @@ def batch(config: str = ConfigOpt, overrides: list[str] = OverOpt, fit_n: int = 
     d = outputs_dir(cfg, "batch", name)
     if method == "auto":
         labs = cells.label.to_numpy()[sub] if "label" in cells else None
-        method, rows = choose_method(X[sub], b[sub], labs, int(cfg.batch.pca_dim), cfg.run.seed)
+        method, rows = choose_method(np.asarray(X[sub], np.float32), b[sub], labs, int(cfg.batch.pca_dim), cfg.run.seed)
         pd.DataFrame(rows).to_csv(d / "method_selection.csv", index=False)
-    bm: BatchModel = fit_batch_model(X[sub], b[sub], method, int(cfg.batch.pca_dim), cfg.run.seed)
+    bm: BatchModel = fit_batch_model(np.asarray(X[sub], np.float32), b[sub], method, int(cfg.batch.pca_dim), cfg.run.seed)
     bm.save(d / "model.pkl")
-    Z = np.concatenate([bm.transform(X[s: s + 500_000], b[s: s + 500_000]) for s in range(0, len(X), 500_000)])
+    Z = np.concatenate([bm.transform(np.asarray(X[s: s + 500_000], np.float32), b[s: s + 500_000]) for s in range(0, len(X), 500_000)])
     np.save(d / "Z.npy", Z.astype(np.float32))
     atomic_write_parquet(cells.drop(columns=["label"], errors="ignore"), d / "cells.parquet")
     typer.echo(f"batch method={method}; Z {Z.shape} -> {d}")
@@ -586,41 +621,54 @@ def atypia(config: str = ConfigOpt, overrides: list[str] = OverOpt, force: bool 
     name = _embed_name(cfg)
     d = outputs_dir(cfg, "atypia")
     sets = _label_sets(cfg, ["geojson", *a.public])
-    enc: list = []
 
-    def emb(set_name: str, df: pd.DataFrame, fov) -> np.ndarray:
-        p = d / f"{name}__{set_name}.npy"
-        if p.exists() and not force and len(np.load(p, mmap_mode="r")) == len(df):
-            return np.load(p)
-        if not enc:
-            enc.extend(build_encoder(cfg.embed.encoder, cfg, cfg.embed.checkpoint))
-        X = embed_dataset(enc[0], CropDataset(df.reset_index(drop=True), enc[1], fov), [cfg.embed.pooling],
-                          get_device(cfg.run.device), cfg.embed.batch_size, cfg.run.num_workers, "none",
-                          cfg.embed.fp16)[cfg.embed.pooling]
-        np.save(p, X.astype(np.float32))
-        return X
+    def part_settings(part: str) -> dict:
+        """Encoder settings of an embedding folder (from the embed step's metadata; current config as fallback)."""
+        metas = sorted(outputs_dir(cfg, "embed", part).glob("*.json"))
+        m = json.loads(metas[0].read_text()) if metas else {}
+        return {"encoder": m.get("encoder", cfg.embed.encoder), "checkpoint": m.get("checkpoint", cfg.embed.checkpoint),
+                "fov_um": m.get("fov_um", cfg.embed.fov_um), "pooling": m.get("pooling", cfg.embed.pooling)}
+
+    parts = {p: part_settings(p) for p in name.split("+")}
+
+    def emb(set_name: str, df: pd.DataFrame, native: bool) -> np.ndarray:
+        """Label-set features built exactly like the slide embeddings: per-part L2-normalised, concatenated."""
+        out = []
+        for part, ps in parts.items():
+            p = d / f"{part}__{set_name}.npy"
+            if p.exists() and not force and len(np.load(p, mmap_mode="r")) == len(df):
+                X = np.load(p)
+            else:
+                model, info = build_encoder(ps["encoder"], cfg, ps["checkpoint"])
+                X = embed_dataset(model, CropDataset(df.reset_index(drop=True), info, None if native else ps["fov_um"]),
+                                  [ps["pooling"]], get_device(cfg.run.device), cfg.embed.batch_size,
+                                  cfg.run.num_workers, "none", cfg.embed.fp16)[ps["pooling"]]
+                np.save(p, X.astype(np.float32))
+                del model
+            out.append(l2norm(np.asarray(X, dtype=np.float32)))
+        return l2norm(np.concatenate(out, axis=1))
 
     lab = sets["geojson"]
     lab = lab[lab.label.isin(GEOJSON_MAP)].reset_index(drop=True)
-    X_lab = l2norm(np.asarray(emb("geojson", lab, cfg.embed.fov_um), dtype=np.float32))
+    X_lab = emb("geojson", lab, native=False)
     y_lab = lab.label.map(GEOJSON_MAP).to_numpy(object)
     X_pub, y_pub = [], []
     for s in a.public:
         df = sets[s].assign(y=lambda t, s=s: t.label.map(PUBLIC_MAP[s])).dropna(subset=["y"]).reset_index(drop=True)
-        X_pub.append(l2norm(np.asarray(emb(s, df, None), dtype=np.float32)))
+        X_pub.append(emb(s, df, native=True))
         y_pub.append(df.y.to_numpy(object))
     cells, X = _load_slide_embeddings(cfg, name)
     pp = outputs_dir(cfg, "labels") / "proxy.parquet"
     labelled = set(pd.read_parquet(pp).cell_id) if pp.exists() else set()
     pool = np.flatnonzero(~cells.cell_id.isin(labelled).to_numpy())
     bg = pool[stratified_subsample(cells.iloc[pool], int(a.n_background), seed=cfg.run.seed)]
-    model, res, oof = fit_atypia(X_lab, y_lab, lab.group.astype(str).to_numpy(), l2norm(X[bg]),
+    model, res, oof = fit_atypia(X_lab, y_lab, lab.group.astype(str).to_numpy(), l2norm(np.asarray(X[bg], np.float32)),
                                  np.vstack(X_pub) if X_pub else None, np.concatenate(y_pub) if y_pub else None,
                                  tuple(a.C_grid))
     res.to_csv(d / "loso.csv", index=False)
     atomic_write_parquet(lab[["cell_id", "slide_uid", "label"]].assign(oof_atypia=oof), d / "loso_oof.parquet")
     joblib.dump(model, d / "probe.joblib")
-    sc = pd.concat([score_cells(model, l2norm(X[s: s + 500_000])) for s in range(0, len(X), 500_000)],
+    sc = pd.concat([score_cells(model, l2norm(np.asarray(X[s: s + 500_000], np.float32))) for s in range(0, len(X), 500_000)],
                    ignore_index=True)
     sc.insert(0, "cell_id", cells.cell_id.values)
     atomic_write_parquet(sc, d / "atypia.parquet")
@@ -710,7 +758,7 @@ def review_serve(config: str = ConfigOpt, overrides: list[str] = OverOpt):
 
     cfg, _ = _setup("review-serve", config, overrides)
     r = cfg.review
-    a = create_app(str(outputs_dir(cfg, "review", "bundle")), r.db, _taxonomy_path(cfg), r.purity_accept_lower,
+    a = create_app(str(outputs_dir(cfg, "review", "bundle")), review_db(cfg), _taxonomy_path(cfg), r.purity_accept_lower,
                    r.purity_reject_upper, int(r.purity_sample))
     typer.echo(f"open http://{r.host}:{r.port}")
     uvicorn.run(a, host=r.host, port=int(r.port), log_level="warning")
@@ -728,7 +776,7 @@ def propagate(config: str = ConfigOpt, overrides: list[str] = OverOpt):
     cells, Z = _batch_outputs(cfg)
     Z = l2norm(np.asarray(Z, dtype=np.float32))
     cl = pd.read_parquet(outputs_dir(cfg, "cluster") / "cells.parquet")
-    cluster_labels, cell_labels = export_labels(cfg.review.db)
+    cluster_labels, cell_labels = export_labels(review_db(cfg))
     # accepted L1 labels apply to their L2 children unless the child has its own label
     l2_lab = {c: cluster_labels.get(c, cluster_labels.get(c.split(".")[0])) for c in cl.l2.unique()}
     l2_lab = {k: v for k, v in l2_lab.items() if v is not None}

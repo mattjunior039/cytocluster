@@ -45,7 +45,7 @@ def pipeline(tmp_path, monkeypatch):
     return run, tmp_path / "proj" / "outputs" / "e2e"
 
 
-def test_full_pipeline(pipeline):
+def test_full_pipeline(pipeline, monkeypatch):
     run, out = pipeline
     assert "2 unique slides" in run("manifest", "--no-metadata")
     man = pd.read_parquet(out / "manifest" / "manifest.parquet")
@@ -60,15 +60,42 @@ def test_full_pipeline(pipeline):
     cl = pd.read_parquet(out / "cluster" / "cells.parquet")
     assert len(cl) == n_cells and cl.in_subsample.sum() == 60 and cl.l1.nunique() == 2
     run("rare")
-    run("review-build")
+    _patch_label_sets(monkeypatch, out)
+    run("atypia", "-o", "atypia.public=[]", "-o", "atypia.n_background=20", "-o", "atypia.C_grid=[0.1]")
+    aty = pd.read_parquet(out / "atypia" / "atypia.parquet")
+    assert len(aty) == n_cells and aty.atypia_score.between(0, 1).all()
+    run("review-build", "-o", "atypia.top_per_slide=3")
     bundle = out / "review" / "bundle"
     for f in ["clusters.parquet", "exemplars.parquet", "purity_pool.parquet", "crop_index.parquet", "bundle.json"]:
         assert (bundle / f).exists(), f
+    assert "atypia_enrichment" in pd.read_parquet(bundle / "clusters.parquet")
+    cand = pd.read_parquet(bundle / "rare.parquet")
+    assert cand.why.str.contains("atypia").sum() >= 3 and cand.cell_id.is_unique
     _exercise_app(out, bundle)
     run("propagate")
     lab = pd.read_parquet(out / "propagate" / "labels.parquet")
     assert len(lab) == n_cells and lab.label.notna().mean() > 0.4
     assert {"cluster", "propagated"} & set(lab.source)
+    # a combined-encoder variant shares crops/embeddings but writes its own downstream outputs
+    v = ("-o", "embed.name=cytofm+alt", "-o", "run.variant=combo")
+    run("embed", "-o", "embed.name=alt", "-o", "embed.fov_um=48")
+    run("batch", *v)
+    run("cluster", *v)
+    run("atypia", *v, "-o", "atypia.public=[]", "-o", "atypia.n_background=20", "-o", "atypia.C_grid=[0.1]")
+    vd = out / "variants" / "combo"
+    assert len(pd.read_parquet(vd / "cluster" / "cells.parquet")) == n_cells
+    assert len(pd.read_parquet(vd / "atypia" / "atypia.parquet")) == n_cells
+    assert (vd / "atypia" / "alt__geojson.npy").exists()
+    assert pd.read_parquet(out / "cluster" / "cells.parquet").equals(cl)  # base variant untouched
+
+
+def _patch_label_sets(monkeypatch, out):
+    """Synthetic 'annotations': 15 pipeline crops per slide, 5 of each class (geojson label names)."""
+    idx = pd.concat([pd.read_parquet(p) for p in sorted((out / "crops").glob("*.index.parquet"))])
+    lab = idx.groupby("slide_uid").head(15).copy()
+    lab["label"] = np.tile(["benign_unspecified", "asc_us_lsil", "asc_h_hsil"], len(lab) // 3 + 1)[:len(lab)]
+    lab["group"] = lab.slide_uid
+    monkeypatch.setattr("cytocluster.cli._label_sets", lambda cfg, names: {"geojson": lab.reset_index(drop=True)})
 
 
 def _exercise_app(out, bundle):

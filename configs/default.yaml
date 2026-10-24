@@ -4,6 +4,7 @@
 
 run:
   tag: dev                    # namespace for all outputs of a run
+  variant: null               # optional: atypia/cluster/rare/naming/review outputs go to outputs/<tag>/variants/<variant>/
   seed: 0
   device: auto                # auto | cuda | mps | cpu
   num_workers: 8
@@ -87,7 +88,8 @@ encoders:
 
 embed:
   encoder: cytofm
-  name: null                  # output folder under outputs/embed (default: <encoder> or <encoder>-adapted)
+  name: null                  # output folder under outputs/embed (default: <encoder> or <encoder>-adapted).
+                              # "a+b" (e.g. cytofm+uni2h) = per-encoder L2-normalised concatenation of existing folders
   checkpoint: null            # path to an SSL-adapted backbone (overrides the encoder's base weights)
   pooling: cls_mean
   fov_um: 64.0                # physical FOV fed to the encoder (centre-cropped from the stored crop)
@@ -175,7 +177,7 @@ review:
   purity_sample: 30          # uniform random cells per cluster (unbiased purity estimate)
   purity_accept_lower: 0.80   # accept cluster label if Wilson 95% lower bound >= 0.80 (i.e. >=29/30 agree)
   purity_reject_upper: 0.60   # propose split if upper bound < 0.60; otherwise sample another batch
-  db: ${paths.outputs}/review/review.sqlite
+  db: null                    # default: <outputs>/review/review.sqlite (per variant)
 
 propagate:
   knn: 15

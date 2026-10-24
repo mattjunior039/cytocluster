@@ -42,11 +42,23 @@ def load_config(path: str | Path | None = None, overrides: list[str] | None = No
     return cfg
 
 
+# stages downstream of the embeddings; namespaced by ``run.variant`` so encoder/setting variants of one run share
+# its crops and embeddings without overwriting each other's clusters
+VARIANT_STAGES = ("atypia", "cluster", "naming", "propagate", "rare", "review")
+
+
 def outputs_dir(cfg: DictConfig, *parts: str, create: bool = True) -> Path:
+    variant = cfg.run.get("variant") if "run" in cfg else None
+    if variant and parts and parts[0] in VARIANT_STAGES:
+        parts = ("variants", str(variant), *parts)
     p = Path(cfg.paths.outputs).joinpath(*parts)
     if create:
         p.mkdir(parents=True, exist_ok=True)
     return p
+
+
+def review_db(cfg: DictConfig) -> str:
+    return cfg.review.get("db") or str(outputs_dir(cfg, "review") / "review.sqlite")
 
 
 def to_yaml(cfg: DictConfig) -> str:

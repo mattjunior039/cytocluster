@@ -14,7 +14,12 @@ def test_config_overrides(tmp_path):
     cfg = load_config(None, [f"paths.root={tmp_path}", "run.tag=x", "cluster.l1_k=7"])
     assert cfg.paths.outputs == f"{tmp_path}/cytocluster/outputs/x"
     assert cfg.cluster.l1_k == 7
-    assert cfg.review.db.endswith("outputs/x/review/review.sqlite")
+    from cytocluster.config import outputs_dir, review_db
+
+    assert review_db(cfg).endswith("outputs/x/review/review.sqlite")
+    v = load_config(None, [f"paths.root={tmp_path}", "run.tag=x", "run.variant=uni"])
+    assert review_db(v).endswith("outputs/x/variants/uni/review/review.sqlite")
+    assert outputs_dir(v, "embed", create=False) == outputs_dir(cfg, "embed", create=False)
 
 
 def test_wilson_and_purity_rule():

@@ -306,3 +306,25 @@ def test_candidate_list():
     assert set(c.cell_id) == {"c0", "c1", "c3", "c5"}
     assert c.set_index("cell_id").why.to_dict()["c0"] == "outlier" and c.cell_id.is_unique
     assert set(c[c.why == "atypia"].slide_uid) == {"a", "b"}
+
+
+def test_combined_embeddings(tmp_path):
+    from cytocluster.cli import _load_slide_embeddings
+    from cytocluster.config import load_config, outputs_dir
+
+    cfg = load_config(None, [f"paths.root={tmp_path}", "run.tag=t"])
+    rng = np.random.default_rng(0)
+    full = {}
+    for name, dim, order in (("a", 4, [0, 1, 2, 3]), ("b", 6, [3, 1, 0])):  # b: other order, misses c2
+        d = outputs_dir(cfg, "embed", name)
+        ids = [f"c{i}" for i in order]
+        e = rng.normal(size=(len(ids), dim)).astype(np.float32)
+        np.save(d / "S1.npy", e)
+        pd.DataFrame({"cell_id": ids}).to_parquet(d / "S1.ids.parquet")
+        full[name] = dict(zip(ids, e))
+    cells, X = _load_slide_embeddings(cfg, "a+b")
+    assert X.shape == (3, 10) and X.dtype == np.float16 and set(cells.cell_id) == {"c0", "c1", "c3"}
+    for k, cid in enumerate(cells.cell_id):
+        for name, sl in (("a", slice(0, 4)), ("b", slice(4, 10))):
+            v = full[name][cid]
+            np.testing.assert_allclose(X[k, sl], v / np.linalg.norm(v), atol=2e-3)
