@@ -1,6 +1,8 @@
 """End-to-end: manifest -> qc -> detect -> crops -> morph -> embed -> batch -> cluster -> rare -> review bundle ->
 review app (HTTP) -> propagate, on two synthetic slides with the threshold detector and a random-init CytoFM."""
 
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -72,6 +74,14 @@ def test_full_pipeline(pipeline, monkeypatch):
     cand = pd.read_parquet(bundle / "rare.parquet")
     assert cand.why.str.contains("atypia").sum() >= 3 and cand.cell_id.is_unique
     _exercise_app(out, bundle)
+    lab = pd.read_parquet(out / "cluster" / "cells.parquet")[["cell_id"]].iloc[::2]
+    lab["label"] = np.where(np.arange(len(lab)) % 3 == 0, "asc_h_hsil", "benign_unspecified")
+    (out / "labels").mkdir(exist_ok=True)
+    lab.to_parquet(out / "labels" / "proxy.parquet")
+    assert "l2_purity" in run("evaluate")
+    ev = json.loads((out / "cluster" / "eval.json").read_text())
+    assert ev["n_cells"] == n_cells and ev["n_labelled"] == len(lab) and 0 <= ev["l2_top_slide_frac_norm"] <= 1
+    assert "atypia_max_l2_enrichment" in ev and (out / "cluster" / "eval_labels.csv").exists()
     run("propagate")
     lab = pd.read_parquet(out / "propagate" / "labels.parquet")
     assert len(lab) == n_cells and lab.label.notna().mean() > 0.4
@@ -86,6 +96,8 @@ def test_full_pipeline(pipeline, monkeypatch):
     assert len(pd.read_parquet(vd / "cluster" / "cells.parquet")) == n_cells
     assert len(pd.read_parquet(vd / "atypia" / "atypia.parquet")) == n_cells
     assert (vd / "atypia" / "alt__geojson.npy").exists()
+    run("evaluate", *v)
+    assert json.loads((vd / "cluster" / "eval.json").read_text())["atypia"].startswith(str(vd))
     assert pd.read_parquet(out / "cluster" / "cells.parquet").equals(cl)  # base variant untouched
 
 

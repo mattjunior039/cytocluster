@@ -371,3 +371,28 @@ def test_assign_all_memmap_rows(tmp_path):
     assert (a.l2.values == b.l2.values).all() and np.allclose(a.assign_conf, b.assign_conf)
     assert (a.l2.values == np.array(["E00.0", "E00.1", "E01.0"])[y[rows]]).mean() > 0.95
     assert set(a.l1) <= {"E00", "E01"} and (a.l1 == a.l2.str[:3]).all()
+
+
+def test_evaluate_clusters():
+    import pandas as pd
+
+    from cytocluster.eval.clusters import evaluate, is_abnormal
+
+    rng = np.random.default_rng(0)
+    n = 2000
+    slide = rng.choice(["A", "B", "C", "D"], n)
+    lab = rng.choice(["benign_unspecified", "asc_h_hsil"], n, p=[0.95, 0.05])
+    l2 = np.where(lab == "asc_h_hsil", "E01.0", rng.choice(["E00.0", "E00.1"], n))
+    cl = pd.DataFrame({"cell_id": np.arange(n).astype(str), "slide_uid": slide, "l2": l2, "compartment": "E"})
+    cl["l1"] = cl.l2.str[:3]
+    proxy = pd.DataFrame({"cell_id": cl.cell_id, "label": lab})
+    aty = pd.DataFrame({"cell_id": cl.cell_id, "atypia_score": (lab == "asc_h_hsil") + rng.random(n) * 0.1})
+    s, table = evaluate(cl, proxy, aty)
+    assert s["l2_purity"] == 1.0 and s["l2_abnormal_in_enriched"] == 1.0 and s["l1_ami"] > 0.9
+    assert s["l2_top_slide_frac_norm"] < 0.4 and s["l2_frac_single_slide"] == 0
+    assert s["atypia_top_in_ge5x"] == 1.0
+    assert table.set_index("label").loc["asc_h_hsil", "l2_best_precision"] == 1.0
+    assert list(is_abnormal(pd.Series(["asc_us_lsil", "benign_unspecified", "nilm", "hsil"]))) == [True, False, False, True]
+    # one slide per cluster => full leakage
+    cl2 = cl.assign(l2=cl.slide_uid.radd("E0."), l1="E00")
+    assert evaluate(cl2)[0]["l2_frac_single_slide"] == 1.0

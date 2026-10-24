@@ -768,6 +768,30 @@ def propagate(config: str = ConfigOpt, overrides: list[str] = OverOpt):
 
 
 @app.command()
+def evaluate(config: str = ConfigOpt, overrides: list[str] = OverOpt,
+             cluster_dir: str = typer.Option(None, help="evaluate this cluster folder instead (e.g. outputs/pilot/_v0/cluster)"),
+             atypia_dir: str = typer.Option(None, help="atypia folder to use (default: this run/variant's)")):
+    """Compare clusterings: proxy-label agreement and purity, abnormal-cell concentration, slide leakage and atypia
+    enrichment. Writes eval.json + eval_labels.csv next to the evaluated cells.parquet."""
+    from cytocluster.eval.clusters import evaluate as run_eval
+
+    cfg, _ = _setup("evaluate", config, overrides)
+    d = Path(cluster_dir) if cluster_dir else outputs_dir(cfg, "cluster")
+    cl = pd.read_parquet(d / "cells.parquet")
+    pp = outputs_dir(cfg, "labels") / "proxy.parquet"
+    ap = (Path(atypia_dir) if atypia_dir else outputs_dir(cfg, "atypia")) / "atypia.parquet"
+    summary, table = run_eval(cl, pd.read_parquet(pp) if pp.exists() else None,
+                              pd.read_parquet(ap, columns=["cell_id", "atypia_score"]) if ap.exists() else None)
+    summary.update({"cluster_dir": str(d), "atypia": str(ap) if ap.exists() else None})
+    atomic_write_text(json.dumps(summary, indent=2), d / "eval.json")
+    if table is not None:
+        table.to_csv(d / "eval_labels.csv", index=False)
+    typer.echo(json.dumps(summary, indent=2))
+    if table is not None:
+        typer.echo(table.to_string(index=False))
+
+
+@app.command()
 def simulate(config: str = ConfigOpt, overrides: list[str] = OverOpt,
              encoder: str = typer.Option(None, help="default: bench winner"),
              label_set: str = "geojson", pooling: str = None, fov: float = None):
