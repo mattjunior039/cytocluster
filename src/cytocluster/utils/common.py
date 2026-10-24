@@ -147,3 +147,12 @@ def array_slice(items: list, task_id: int | None = None, n_tasks: int | None = N
 
 def l2norm(x: np.ndarray, eps: float = 1e-8) -> np.ndarray:
     return x / (np.linalg.norm(x, axis=1, keepdims=True) + eps)
+
+
+def load_l2norm(x: np.ndarray, chunk: int = 1_000_000, eps: float = 1e-8) -> np.ndarray:
+    """float32, row-L2-normalised in-memory copy of ``x`` (e.g. a memmap) without a second full-size temporary."""
+    out = np.empty(x.shape, np.float32)
+    for s in range(0, len(x), chunk):
+        b = np.asarray(x[s: s + chunk], dtype=np.float32)
+        out[s: s + len(b)] = b / (np.linalg.norm(b, axis=1, keepdims=True) + eps)
+    return out

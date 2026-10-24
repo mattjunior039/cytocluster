@@ -215,6 +215,10 @@ def fit_hierarchy(Z: np.ndarray, cfg, n_jobs: int | None = None,
     return cells, stab, sweep
 
 
-def assign_all(Z_ref: np.ndarray, ref_labels: pd.DataFrame, Z_all: np.ndarray, k: int = 15) -> pd.DataFrame:
-    l2, conf = ingest(Z_ref, ref_labels.l2.to_numpy().astype(str), Z_all, k)
-    return pd.DataFrame({"l1": [s.split(".")[0] for s in l2], "l2": l2, "assign_conf": conf})
+def assign_all(Z_ref: np.ndarray, ref_labels: pd.DataFrame, Z_all: np.ndarray, k: int = 15,
+               rows: np.ndarray | None = None) -> pd.DataFrame:
+    """kNN-assign ``Z_all`` (or ``Z_all[rows]``; may be a memmap, read in chunks) to the reference's L2 clusters."""
+    l2, conf = ingest(Z_ref, ref_labels.l2.to_numpy().astype(str), Z_all, k, rows=rows)
+    u, inv = np.unique(l2, return_inverse=True)
+    l1 = np.array([s.split(".")[0] for s in u], dtype=object)[inv]
+    return pd.DataFrame({"l1": l1, "l2": u.astype(object)[inv], "assign_conf": conf})

@@ -29,6 +29,31 @@ def _faiss():
     return faiss
 
 
+def build_index(Xn: np.ndarray):
+    """Inner-product index over L2-normalised rows (exact <=200k, HNSW above); None without faiss."""
+    faiss = _faiss()
+    if faiss is None:
+        return None
+    if len(Xn) <= 200_000:
+        index = faiss.IndexFlatIP(Xn.shape[1])
+    else:
+        index = faiss.IndexHNSWFlat(Xn.shape[1], 32, faiss.METRIC_INNER_PRODUCT)
+    index.add(Xn)
+    return index
+
+
+def search(index, Xn: np.ndarray, Q: np.ndarray, kk: int) -> tuple[np.ndarray, np.ndarray]:
+    """(sim, idx) of the ``kk`` most similar rows of ``Xn`` for each row of ``Q`` (both L2-normalised)."""
+    if index is not None:
+        if hasattr(index, "hnsw"):
+            index.hnsw.efSearch = max(64, 2 * kk)
+        return index.search(Q, kk)
+    from sklearn.neighbors import NearestNeighbors
+
+    d, idx = NearestNeighbors(n_neighbors=kk, metric="cosine").fit(Xn).kneighbors(Q)
+    return 1 - d, idx
+
+
 def knn(X: np.ndarray, k: int, query: np.ndarray | None = None, exclude_self: bool = True) -> tuple[np.ndarray, np.ndarray]:
     """Cosine kNN. Uses FAISS (exact <=200k, HNSW above) when available, else sklearn."""
     Xn = np.ascontiguousarray(l2norm(X.astype(np.float32)))
@@ -36,20 +61,7 @@ def knn(X: np.ndarray, k: int, query: np.ndarray | None = None, exclude_self: bo
     self_q = query is None and exclude_self
     kk = k + 1 if self_q else k
     kk = min(kk, len(Xn))
-    faiss = _faiss()
-    if faiss is not None:
-        if len(Xn) <= 200_000:
-            index = faiss.IndexFlatIP(Xn.shape[1])
-        else:
-            index = faiss.IndexHNSWFlat(Xn.shape[1], 32, faiss.METRIC_INNER_PRODUCT)
-            index.hnsw.efSearch = max(64, 2 * kk)
-        index.add(Xn)
-        sim, idx = index.search(Q, kk)
-    else:
-        from sklearn.neighbors import NearestNeighbors
-
-        d, idx = NearestNeighbors(n_neighbors=kk, metric="cosine").fit(Xn).kneighbors(Q)
-        sim = 1 - d
+    sim, idx = search(build_index(Xn), Xn, Q, kk)
     if self_q:
         # drop self (first column usually; robust to ties)
         rows = np.arange(len(Q))[:, None]
@@ -137,17 +149,25 @@ def relabel_by_size(lab: np.ndarray) -> np.ndarray:
     return np.vectorize(lut.get)(lab) if len(lab) else lab
 
 
-def ingest(X_ref: np.ndarray, lab_ref: np.ndarray, X_new: np.ndarray, k: int = 15, chunk: int = 200_000):
-    """Assign new cells to reference clusters by similarity-weighted kNN vote. Returns (labels, confidence)."""
-    labs = np.empty(len(X_new), dtype=lab_ref.dtype)
-    conf = np.empty(len(X_new), dtype=np.float32)
+def ingest(X_ref: np.ndarray, lab_ref: np.ndarray, X_new: np.ndarray, k: int = 15, chunk: int = 200_000,
+           rows: np.ndarray | None = None):
+    """Assign new cells to reference clusters by similarity-weighted kNN vote. Returns (labels, confidence).
+
+    ``X_new`` may be a memmap: only ``X_new[rows]`` (all rows by default) is read, one chunk at a time, and the
+    reference index is built once."""
+    n = len(X_new) if rows is None else len(rows)
+    labs = np.empty(n, dtype=np.int64)
+    conf = np.empty(n, dtype=np.float32)
     uniq, lab_i = np.unique(lab_ref, return_inverse=True)
-    for s in range(0, len(X_new), chunk):
-        idx, sim = knn(X_ref, k, query=X_new[s: s + chunk])
+    Xn = np.ascontiguousarray(l2norm(np.asarray(X_ref, dtype=np.float32)))
+    index, kk = build_index(Xn), min(k, len(Xn))
+    for s in range(0, n, chunk):
+        q = X_new[s: s + chunk] if rows is None else X_new[rows[s: s + chunk]]
+        sim, idx = search(index, Xn, np.ascontiguousarray(l2norm(np.asarray(q, dtype=np.float32))), kk)
         w = np.exp(sim / 0.1)
         votes = np.zeros((len(idx), len(uniq)), dtype=np.float32)
         np.add.at(votes, (np.repeat(np.arange(len(idx)), idx.shape[1]), lab_i[idx].ravel()), w.ravel())
         j = votes.argmax(1)
-        labs[s: s + len(idx)] = uniq[j]
+        labs[s: s + len(idx)] = j
         conf[s: s + len(idx)] = votes[np.arange(len(j)), j] / votes.sum(1)
-    return labs, conf
+    return uniq[labs], conf

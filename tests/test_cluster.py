@@ -349,3 +349,25 @@ def test_rare_reference_mode_matches_full():
     sub = score_block(Z, None, ["knn_dist", "lof", "iforest"], 10, ref_max=1000)
     for m in ("knn_dist", "lof"):
         assert len(set(np.argsort(-sub[m])[:20]) & set(range(10))) >= 8, m
+
+
+def test_assign_all_memmap_rows(tmp_path):
+    import pandas as pd
+
+    from cytocluster.cluster.hier import assign_all
+    from cytocluster.utils.common import l2norm, load_l2norm
+
+    rng = np.random.default_rng(1)
+    centers = rng.normal(size=(3, 8)) * 3
+    y = rng.integers(0, 3, 1000)
+    Z = (centers[y] + rng.normal(size=(1000, 8))).astype(np.float32)
+    np.save(tmp_path / "Z.npy", Z)
+    Zm = np.load(tmp_path / "Z.npy", mmap_mode="r")
+    np.testing.assert_allclose(load_l2norm(Zm, chunk=77), l2norm(Z), rtol=1e-5, atol=1e-6)
+    ref = pd.DataFrame({"l2": np.array(["E00.0", "E00.1", "E01.0"])[y[:300]]})
+    rows = np.arange(300, 1000)[::-1]
+    a = assign_all(Z[:300], ref, Zm, k=5, rows=rows)
+    b = assign_all(Z[:300], ref, Z[rows], k=5)
+    assert (a.l2.values == b.l2.values).all() and np.allclose(a.assign_conf, b.assign_conf)
+    assert (a.l2.values == np.array(["E00.0", "E00.1", "E01.0"])[y[rows]]).mean() > 0.95
+    assert set(a.l1) <= {"E00", "E01"} and (a.l1 == a.l2.str[:3]).all()

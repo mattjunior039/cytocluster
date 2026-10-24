@@ -29,6 +29,7 @@ from cytocluster.utils.common import (
     atomic_write_parquet,
     atomic_write_text,
     get_device,
+    load_l2norm,
     read_parquets,
     seed_everything,
     setup_logging,
@@ -494,11 +495,9 @@ def cluster(config: str = ConfigOpt, overrides: list[str] = OverOpt):
     from cytocluster.cluster.hier import assign_all, fit_hierarchy, stratified_subsample
 
     cfg, _ = _setup("cluster", config, overrides)
-    cells, Z = _batch_outputs(cfg)
-    Z = np.asarray(Z, dtype=np.float32)
+    cells, Z = _batch_outputs(cfg)  # memmap: only the subsample is loaded; the rest is assigned in chunks
     from cytocluster.utils.common import l2norm
 
-    Z = l2norm(Z)
     c = cfg.cluster
     comp = _compartments(cfg, cells)
     budget = int(c.subsample)
@@ -511,11 +510,15 @@ def cluster(config: str = ConfigOpt, overrides: list[str] = OverOpt):
         n_sub = min(len(ii), int(round(budget * share)))
         sub = ii[stratified_subsample(cells.iloc[ii], n_sub, c.stratify_by, c.get("max_per_slide"), cfg.run.seed)]
         log.info("compartment %s: %d cells, clustering a slide-balanced subsample of %d", pre, len(ii), len(sub))
-        ref, stab, sweep = fit_hierarchy(Z[sub], cfg, prefix=pre)
+        order = np.argsort(sub)
+        Zs = np.empty((len(sub), Z.shape[1]), np.float32)
+        Zs[order] = Z[sub[order]]
+        Zs = l2norm(Zs)
+        ref, stab, sweep = fit_hierarchy(Zs, cfg, prefix=pre)
         stabs.append(stab.assign(compartment=pre))
         sweeps.append(sweep.assign(compartment=pre))
         if len(sub) < len(ii):
-            a = assign_all(Z[sub], ref, Z[ii], int(c.knn))
+            a = assign_all(Zs, ref, Z, int(c.knn), rows=ii)
             lab.loc[ii, ["l1", "l2", "assign_conf"]] = a[["l1", "l2", "assign_conf"]].to_numpy()
         lab.loc[sub, ["l1", "l2"]] = ref[["l1", "l2"]].to_numpy()
         lab.loc[sub, "assign_conf"] = 1.0
@@ -562,14 +565,13 @@ def _aligned_morph(cfg, cell_ids: pd.Series) -> pd.DataFrame | None:
 def rare(config: str = ConfigOpt, overrides: list[str] = OverOpt):
     """Context-aware rare-cell scores (within-L1 kNN distance, LOF, iForest, morphometric z + global kNN)."""
     from cytocluster.rare.score import rare_scores
-    from cytocluster.utils.common import l2norm
 
     cfg, _ = _setup("rare", config, overrides)
     cells, Z = _batch_outputs(cfg)
     cl = pd.read_parquet(outputs_dir(cfg, "cluster") / "cells.parquet")
     assert (cl.cell_id.values == cells.cell_id.values).all(), "cluster/batch outputs out of sync"
     morph_ = _aligned_morph(cfg, cells.cell_id)
-    r = rare_scores(l2norm(np.asarray(Z, dtype=np.float32)), cl.l1.to_numpy(), morph_, cfg)
+    r = rare_scores(load_l2norm(Z), cl.l1.to_numpy(), morph_, cfg)
     r.insert(0, "cell_id", cells.cell_id.values)
     atomic_write_parquet(r, outputs_dir(cfg, "rare") / "rare.parquet")
     typer.echo(f"{int(r.rare_candidate.sum())} rare candidates")
@@ -703,21 +705,20 @@ def _review_cells(cfg) -> tuple[pd.DataFrame, np.ndarray]:
     if "slide_status" in man:
         df["slide_status"] = df.slide_uid.map(dict(zip(man.slide_uid, man.slide_status))).fillna("unknown")
     assert (df.cell_id.values == cells.cell_id.values).all()
-    return df, np.asarray(Z, dtype=np.float32)
+    return df, load_l2norm(Z)
 
 
 @app.command("review-build")
 def review_build(config: str = ConfigOpt, overrides: list[str] = OverOpt):
     """Assemble the review bundle: report cards, exemplars, purity pools, merge tree, rare list."""
     from cytocluster.review.build import build_bundle
-    from cytocluster.utils.common import l2norm
 
     cfg, _ = _setup("review-build", config, overrides)
     df, Z = _review_cells(cfg)
     stab = pd.read_parquet(outputs_dir(cfg, "cluster") / "stability.parquet")
     np_ = outputs_dir(cfg, "naming") / "names.parquet"
     names_ = pd.read_parquet(np_) if np_.exists() else None
-    p = build_bundle(df, l2norm(Z), outputs_dir(cfg, "review", "bundle"), cfg, stab, names_)
+    p = build_bundle(df, Z, outputs_dir(cfg, "review", "bundle"), cfg, stab, names_)
     typer.echo(f"bundle -> {p}")
 
 
@@ -742,11 +743,10 @@ def propagate(config: str = ConfigOpt, overrides: list[str] = OverOpt):
     from cytocluster.propagate.labels import label_issues
     from cytocluster.propagate.labels import propagate as _prop
     from cytocluster.review.app import export_labels
-    from cytocluster.utils.common import l2norm
 
     cfg, _ = _setup("propagate", config, overrides)
     cells, Z = _batch_outputs(cfg)
-    Z = l2norm(np.asarray(Z, dtype=np.float32))
+    Z = load_l2norm(Z)
     cl = pd.read_parquet(outputs_dir(cfg, "cluster") / "cells.parquet")
     cluster_labels, cell_labels = export_labels(review_db(cfg))
     # accepted L1 labels apply to their L2 children unless the child has its own label
