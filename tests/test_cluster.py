@@ -292,7 +292,7 @@ def test_fit_atypia_within_slide():
     auc, n = within_slide_auc((y != "benign").astype(int), oof, g)
     assert n == 5 and auc > 0.85
     sc = score_cells(model, np.vstack([X, bg]))
-    assert {"atypia_score", "p_background", "p_hsil"} <= set(sc) and sc.atypia_score.between(0, 1).all()
+    assert {"atypia_score", "atypia_raw", "p_cell", "p_hsil"} <= set(sc) and res.gate_auc.iloc[0] > 0.9 and sc.atypia_score.between(0, 1).all()
     assert sc.atypia_score[len(X):].mean() < sc.atypia_score[:len(X)][y != "benign"].mean()
 
 

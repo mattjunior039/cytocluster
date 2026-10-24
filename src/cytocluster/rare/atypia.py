@@ -67,8 +67,8 @@ def within_slide_auc(y: np.ndarray, s: np.ndarray, groups: np.ndarray, min_per_c
 
 def loso_eval(X: np.ndarray, y: np.ndarray, groups: np.ndarray, C: float,
               extra: tuple[np.ndarray, np.ndarray] | None = None) -> tuple[dict, np.ndarray]:
-    """Leave-one-slide-out over the labelled cells (``y`` in CLASSES minus background). ``extra`` (X, y) is
-    always in the training folds (public cells, background sample). Returns metrics and out-of-fold scores."""
+    """Leave-one-slide-out over the labelled cells (benign/lsil/hsil). ``extra`` (X, y) is always in the training
+    folds (public cells). Returns metrics and out-of-fold P(lsil)+P(hsil)."""
     oof = np.full(len(y), np.nan)
     for g in np.unique(groups):
         tr, te = groups != g, groups == g
@@ -85,14 +85,47 @@ def loso_eval(X: np.ndarray, y: np.ndarray, groups: np.ndarray, C: float,
             "auc_pooled": _auc(abn, oof), "auc_pooled_hsil": _auc(abn[hs], oof[hs])}, oof
 
 
-def fit_atypia(X_lab: np.ndarray, y_lab: np.ndarray, groups: np.ndarray, X_bg: np.ndarray,
-               X_pub: np.ndarray | None = None, y_pub: np.ndarray | None = None, C_grid=(0.01, 0.1, 1.0)):
-    """Select C (and whether public data helps) by within-slide LOSO AUROC, then refit on everything.
-    Returns (fitted probe, metrics DataFrame, out-of-fold scores of the selected setting)."""
-    bg = (X_bg, np.full(len(X_bg), "background", dtype=object))
-    options = {"inhouse": bg}
+class AtypiaModel:
+    """``head``: benign/lsil/hsil probe on annotated cells (+ public). ``gate``: annotated-cell-like vs random detected
+    object (blood, leukocytes, debris), so those cannot reach the top of the ranking.
+    ``atypia_score = (P(lsil) + P(hsil)) * P(cell-like)``."""
+
+    def __init__(self, head, gate):
+        self.head, self.gate = head, gate
+
+    def score(self, X: np.ndarray) -> pd.DataFrame:
+        P = self.head.predict_proba(X)
+        out = pd.DataFrame({f"p_{c}": P[:, i] for i, c in enumerate(self.head.classes_)})
+        out["atypia_raw"] = atypia_from_proba(P, self.head.classes_)
+        out["p_cell"] = self.gate.predict_proba(X)[:, list(self.gate.classes_).index(1)] if self.gate else 1.0
+        out["atypia_score"] = out.atypia_raw * out.p_cell
+        return out
+
+
+def fit_gate(X_lab: np.ndarray, X_bg: np.ndarray, groups: np.ndarray, C: float = 0.1):
+    """Annotated (any class) vs random detected objects; LOSO AUROC over annotated slides for the log."""
+    X = np.vstack([X_lab, X_bg])
+    y = np.r_[np.ones(len(X_lab), int), np.zeros(len(X_bg), int)]
+    aucs = []
+    rng = np.random.default_rng(0)
+    bg_fold = rng.integers(0, 5, len(X_bg))
+    for k in range(5):  # background has no slide grouping that matches the labels; plain 5-fold for both
+        lab_fold = np.unique(groups)[k::5]
+        te = np.r_[np.isin(groups, lab_fold), bg_fold == k]
+        if te[: len(X_lab)].any():
+            m = _probe(C, X[~te], n_pcs=64).fit(X[~te], y[~te])
+            aucs.append(_auc(y[te], m.predict_proba(X[te])[:, 1]))
+    gate = _probe(C, X, n_pcs=64).fit(X, y)
+    return gate, float(np.nanmean(aucs)) if aucs else np.nan
+
+
+def fit_atypia(X_lab: np.ndarray, y_lab: np.ndarray, groups: np.ndarray, X_bg: np.ndarray | None = None,
+               X_pub: np.ndarray | None = None, y_pub: np.ndarray | None = None, C_grid=(0.001, 0.01, 0.1)):
+    """Select C (and whether public data helps) by within-slide LOSO AUROC, refit the head on everything and fit
+    the cell gate on annotated vs ``X_bg``. Returns (AtypiaModel, metrics DataFrame, out-of-fold head scores)."""
+    options = {"inhouse": None}
     if X_pub is not None and len(X_pub):
-        options["inhouse+public"] = (np.vstack([X_bg, X_pub]), np.concatenate([bg[1], y_pub]))
+        options["inhouse+public"] = (X_pub, y_pub)
     rows, oofs = [], {}
     for name, extra in options.items():
         for C in C_grid:
@@ -105,14 +138,15 @@ def fit_atypia(X_lab: np.ndarray, y_lab: np.ndarray, groups: np.ndarray, X_bg: n
     best = res.sort_values(["auc_within", "auc_pooled"], ascending=False).iloc[0]
     res["selected"] = (res.train == best.train) & (res.C == best.C)
     extra = options[best.train]
-    Xall = np.vstack([X_lab, extra[0]])
-    model = _probe(float(best.C), Xall).fit(Xall, np.concatenate([y_lab, extra[1]]))
-    return model, res, oofs[(best.train, best.C)]
+    Xh, yh = (X_lab, y_lab) if extra is None else (np.vstack([X_lab, extra[0]]), np.concatenate([y_lab, extra[1]]))
+    head = _probe(float(best.C), Xh).fit(Xh, yh)
+    gate = None
+    if X_bg is not None and len(X_bg):
+        gate, gate_auc = fit_gate(X_lab, X_bg, groups)
+        res["gate_auc"] = gate_auc
+        log.info("cell gate (annotated vs random objects) CV AUROC %.3f", gate_auc)
+    return AtypiaModel(head, gate), res, oofs[(best.train, best.C)]
 
 
-def score_cells(model, X: np.ndarray, chunk: int = 200_000) -> pd.DataFrame:
-    parts = [model.predict_proba(X[s: s + chunk]) for s in range(0, len(X), chunk)]
-    P = np.concatenate(parts) if parts else np.zeros((0, len(model.classes_)))
-    out = pd.DataFrame({f"p_{c}": P[:, i] for i, c in enumerate(model.classes_)})
-    out["atypia_score"] = atypia_from_proba(P, model.classes_)
-    return out
+def score_cells(model: AtypiaModel, X: np.ndarray, chunk: int = 200_000) -> pd.DataFrame:
+    return pd.concat([model.score(X[s: s + chunk]) for s in range(0, len(X), chunk)], ignore_index=True)
