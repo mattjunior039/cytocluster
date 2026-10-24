@@ -32,7 +32,7 @@ tail -n 40 logs/setup_env_*.out    # expect "faiss + torch coexist ok", "HF user
 | 2 | `submit_pipeline.sh deteval -o run.tag=pilot` | GPU | YOLO (squamous only) vs Cellpose vs ensemble against GT polygons. Set `detect.backend` from `detect_eval/summary.csv` |
 | 3 | `submit_pipeline.sh bench -o run.tag=pilot` | GPU | Encoder × FOV × pooling. Read `bench/bench_ranking.csv`; set `embed.encoder`, `embed.fov_um` and `embed.pooling` |
 | 4 | `cytocluster simulate -o run.tag=pilot` | CPU | Effort curve: cluster review vs random labelling. Sanity check before involving the pathologist |
-| 5 | `submit_pipeline.sh prep -o run.tag=v1` | all slides | Full cohort |
+| 5 | `submit_pipeline.sh prep -o run.tag=v1` | all slides | Full cohort (see §2b for sizing, `GPU_TASKS=64`, and reusing pilot slides) |
 | 6 | `submit_pipeline.sh ssl -o run.tag=v1` | GPU, days | Embed with CytoFM, curate about 2M cells, continue DINO+iBOT. Exports `ssl/run/best_backbone.safetensors` |
 | 7 | `submit_pipeline.sh bench -o run.tag=v1 -o encoders.benchmark=[cytofm] -o ...` | GPU | Compare the adapted CytoFM (`-o embed.checkpoint=.../best_backbone.safetensors`) with the stage-3 winner |
 | 8 | `submit_pipeline.sh cluster -o run.tag=v1 -o embed.encoder=<best> [-o embed.checkpoint=...]` | mixed | Embed, batch correction, L1/L2 clusters, rare + atypia scores, CONCH names, review bundle |
@@ -55,6 +55,35 @@ GPU array has up to `GPU_TASKS=32` tasks, with at most `GPU_MAX=8` running at on
 about 6 slides on the full cohort, and slides that are already finished are skipped. Override with
 `GPU_PARTITION=gpuq GPU_TIME=48:00:00`. The `free` account is capped at 32 CPUs for all of your running
 jobs combined, so jobs show `AssocGrpCpuLimit` while they wait.
+
+## 2b. Full cohort (189 slides, ~66M objects)
+Costs measured on the 10-slide pilot (3.49M objects, ~350k per slide), scaled ×18.9:
+
+| Stage | Pilot per slide | Full cohort | Wall time (GPU_MAX=8 / 32-CPU cap) |
+|---|---|---|---|
+| detect | 1.65 GPU-h (max 2.2) | ~310 GPU-h | ~40 h |
+| crops + morph | 0.9 + 0.6 CPU-h | ~280 CPU-h | ~1–2 days (8 × 4-CPU tasks) |
+| embed CytoFM (ViT-B) | 0.25 GPU-h | ~47 GPU-h | ~6 h |
+| embed UNI2-h (ViT-H, `embed.batch_size=64` on 11 GB cards) | ~1 GPU-h | ~190 GPU-h | ~24 h |
+| batch / cluster / rare / review-build | ~1 / 0.3 / 0.1 / 0.1 h (whole pilot) | a few hours each | — |
+
+Storage: crops ~2.1 TB more (69% of crop bytes are small objects), CytoFM embeddings ~230 GB fp16
+(UNI2-h ~2× that), batch `Z.npy` ~34 GB. The project filesystem was 95% full (13 TB free) at the pilot.
+
+Memory at 66M cells: `embed` folders and `Z.npy` are never loaded whole. Curation, batch fitting and
+atypia read only the rows they need, the batch transform and atypia scoring go one slide at a time, clustering
+loads only its 1M-cell subsample and kNN-assigns the rest in chunks, and rare scores for large L1 clusters
+(and the global score) use a random `rare.ref_max` reference sample. `rare` and `review-build` still hold one
+normalised copy of `Z` (~34 GB), so give them `BIG_MEM=256G`.
+
+```bash
+cd $PROJECT && export PROJECT=$PWD
+bash slurm/link_slides.sh pilot full          # reuse the 10 pilot slides (qc/detect/crops/morph/embed)
+# Detect: 64 tasks => ~3 slides (~5-7 h) per task, inside gpu_preempt's 8 h limit
+GPU_TASKS=64 bash slurm/submit_pipeline.sh prep -o run.tag=full
+# after prep, with the encoder chosen from the pilot variant comparison:
+GPU_TASKS=64 BIG_MEM=256G BATCH_MEM=128G bash slurm/submit_pipeline.sh cluster -o run.tag=full -o embed.encoder=cytofm
+```
 
 ## 3. Review app over an SSH tunnel
 ```bash
