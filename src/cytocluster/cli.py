@@ -101,10 +101,10 @@ def _load_slide_embeddings(cfg, name: str) -> tuple[pd.DataFrame, np.ndarray]:
         uid = f.name.split(".")[0]
         i, e = load_embeddings(str(d / uid), mmap=True)
         ids.append(pd.DataFrame({"cell_id": i.values, "slide_uid": uid}))
-        embs.append(np.asarray(e, dtype=np.float32))
+        embs.append(e)
     if not ids:
         raise typer.BadParameter(f"no embeddings in {d}")
-    return pd.concat(ids, ignore_index=True), np.concatenate(embs)
+    return pd.concat(ids, ignore_index=True), np.concatenate(embs)  # stored dtype (float16); upcast per chunk
 
 
 def _load_combined_embeddings(cfg, names: list[str]) -> tuple[pd.DataFrame, np.ndarray]:
@@ -450,7 +450,7 @@ def curate(config: str = ConfigOpt, overrides: list[str] = OverOpt,
 
     cfg, _ = _setup("curate", config, overrides)
     cells, X = _load_slide_embeddings(cfg, source or cfg.embed.encoder)
-    keep = _curate(l2norm(X), int(min(cfg.ssl.curated_size, len(X))), cfg.run.seed)
+    keep = _curate(l2norm(np.asarray(X, np.float32)), int(min(cfg.ssl.curated_size, len(X))), cfg.run.seed)
     sel = cells.iloc[keep]
     idx = _crop_index(cfg).merge(sel[["cell_id"]], on="cell_id")
     p = atomic_write_parquet(idx, outputs_dir(cfg, "ssl") / "curated_index.parquet")

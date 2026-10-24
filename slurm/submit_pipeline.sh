@@ -14,6 +14,8 @@
 #   review  : name -> review-build (resume after cluster + rare are done)
 #   atypia  : atypia probe(GPU) -> review-build (needs embed + cluster done; RARE_JOB as for relabel)
 #   all     : prep -> bench -> cluster  (SSL is submitted separately; it takes days)
+# Env: AFTER=<jobid[:jobid]> makes the phase's first job wait for those jobs; BATCH_MEM (default 64G) for
+#      the batch step (combined embeddings, e.g. embed.name=cytofm+uni2h_fov48, need ~128G).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 source "$HERE/common.sh"
@@ -69,7 +71,7 @@ cluster() {
 }
 post() {  # everything after embedding; re-runnable on its own
   local b
-  b=$(sub "${1:-}" --cpus-per-task=8 --mem=64G --time=4:00:00 -- batch)
+  b=$(sub "${1:-}" --cpus-per-task=8 --mem="${BATCH_MEM:-64G}" --time=4:00:00 -- batch)
   recluster "$b"
 }
 recluster() {  # cluster -> rare + name -> review-build on the existing batch-corrected embeddings
@@ -105,17 +107,17 @@ sslphase() {
 }
 
 case "$PHASE" in
-  prep)    prep ;;
+  prep)    prep "${AFTER:-}" ;;
   deteval) sub "" $GPU --cpus-per-task=8 --mem=48G --time=$GPU_TIME -- detect-eval ;;
-  bench)   bench ;;
-  ssl)     sslphase ;;
-  cluster) cluster ;;
-  post)    post ;;
-  recluster) recluster ;;
-  relabel) relabel ;;
-  review)  review ;;
-  atypia)  atypiaphase ;;
-  all)     j=$(prep); j=$(bench "$j"); cluster "$j" ;;
-  *) sed -n 2,15p "$0"; exit 1 ;;
+  bench)   bench "${AFTER:-}" ;;
+  ssl)     sslphase "${AFTER:-}" ;;
+  cluster) cluster "${AFTER:-}" ;;
+  post)    post "${AFTER:-}" ;;
+  recluster) recluster "${AFTER:-}" ;;
+  relabel) relabel "${AFTER:-}" ;;
+  review)  review "${AFTER:-}" ;;
+  atypia)  atypiaphase "${AFTER:-}" ;;
+  all)     j=$(prep "${AFTER:-}"); j=$(bench "$j"); cluster "$j" ;;
+  *) sed -n 2,18p "$0"; exit 1 ;;
 esac
 echo "submitted; monitor with: squeue -u \$USER ; logs in $PROJECT/logs/"
