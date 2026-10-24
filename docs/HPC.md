@@ -69,11 +69,12 @@ Costs measured on the 10-slide pilot (3.49M objects, ~350k per slide), scaled ×
 | detect | 1.65 GPU-h (max 2.2) | ~310 GPU-h | ~40 h |
 | crops + morph | 0.9 + 0.6 CPU-h | ~280 CPU-h | ~1–2 days (8 × 4-CPU tasks) |
 | embed CytoFM (ViT-B) | 0.25 GPU-h | ~47 GPU-h | ~6 h |
-| embed UNI2-h (ViT-H, `embed.batch_size=64` on 11 GB cards) | ~1 GPU-h | ~190 GPU-h | ~24 h |
+| embed UNI2-h (ViT-H, `embed.batch_size=64` on 11 GB cards) | 2.8 GPU-h (measured: 28 GPU-h / 3.49M cells on mixed cards, 19–70 cells/s) | ~530 GPU-h | ~2.5–3 days |
 | batch / cluster / rare / review-build | ~1 / 0.3 / 0.1 / 0.1 h (whole pilot) | a few hours each | — |
 
 Storage: crops ~2.1 TB more (69% of crop bytes are small objects), CytoFM embeddings ~230 GB fp16
-(UNI2-h ~2× that), batch `Z.npy` ~34 GB. The project filesystem was 95% full (13 TB free) at the pilot.
+(UNI2-h `cls_mean` is 3072-d: ~6 KB/cell, ~400 GB), batch `Z.npy` ~34 GB. On DartFS the batch step's random
+subsample read is slow (UNI2-h pilot: 45 min for 300k rows), so budget `batch` hours, not minutes, at full scale. The project filesystem was 95% full (13 TB free) at the pilot.
 
 Memory at 66M cells: `embed` folders and `Z.npy` are never loaded whole. Curation, batch fitting and
 atypia read only the rows they need, the batch transform and atypia scoring go one slide at a time, clustering
@@ -87,8 +88,14 @@ bash slurm/link_slides.sh pilot full          # reuse the 10 pilot slides (qc/de
 # Detect: 64 tasks => ~3 slides (~5-7 h) per task, inside gpu_preempt's 8 h limit
 GPU_TASKS=64 bash slurm/submit_pipeline.sh prep -o run.tag=full
 # after prep, with the encoder chosen from the pilot variant comparison:
-GPU_TASKS=64 BIG_MEM=256G BATCH_MEM=128G bash slurm/submit_pipeline.sh cluster -o run.tag=full -o embed.encoder=cytofm
+GPU_TASKS=64 BIG_MEM=256G BATCH_MEM=128G bash slurm/submit_pipeline.sh cluster -o run.tag=full -o embed.encoder=uni2h \
+    -o embed.fov_um=48 -o embed.name=uni2h_fov48 -o embed.batch_size=64 -o run.num_workers=3
 ```
+The pilot comparison (`cytocluster evaluate`, 658 proxy-labelled cells) chose UNI2-h at 48 µm over CytoFM:
+L2 AMI 0.32 vs 0.14, purity 0.84 vs 0.70, abnormal proxy cells in enriched clusters 68% vs 38%, max atypia
+enrichment 25.6× vs 14.6×, lower slide leakage (0.55 vs 0.59 normalised top-slide fraction).
+Concatenating CytoFM + UNI2-h (`embed.name=cytofm+uni2h_fov48`) was worse than UNI2-h alone (L2 AMI 0.22,
+leakage 0.65) for the same atypia AUROC, so it is not used.
 
 ## 3. Review app over an SSH tunnel
 ```bash
