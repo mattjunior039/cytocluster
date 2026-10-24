@@ -47,13 +47,17 @@ Every step writes `outputs/<tag>/_manifests/<step>_*.json`, which records the gi
 | Step | Resources | Notes |
 |---|---|---|
 | detect | 1 GPU, 4 CPUs, 24 GB | About 1.7 h per slide with the ensemble on an L40S (~240 tiles/min, GPU ~60% busy). Use `--max-tiles 20` for smoke tests |
-| embed | 1 GPU | ViT-B ≈ 2–4k crops/s; ViT-H (UNI2-h, Virchow2) ≈ 400–800/s |
+| embed | 1 GPU | ViT-B ≈ 2–4k crops/s; ViT-H (UNI2-h) measured on the pilot: ≈ 70/s on L40S, 32/s V100, 27/s 2080 Ti, 19/s A100 MIG slice |
 | batch, cluster, rare | CPU, 192–256 GB | FAISS HNSW for more than 200k cells; clustering runs on a 1M-cell slide-balanced subsample (70% E / 30% S compartment) |
 | ssl | 1–4 GPUs, 7 days | `sbatch --gres=gpu:4 slurm/ssl.sbatch -o run.tag=v1` uses DDP through torchrun |
 
 GPU steps go to `gpuq,gpu_preempt` with `--requeue` and an 8 h limit (gpu_preempt's maximum). The
 GPU array has up to `GPU_TASKS=32` tasks, with at most `GPU_MAX=8` running at once. Each task handles
-about 6 slides on the full cohort, and slides that are already finished are skipped. Override with
+about 6 slides on the full cohort, and slides that are already finished are skipped. `embed` also saves
+every `embed.chunk_cells` (50k) cells under `embed/<name>/<uid>.part/`, and GPU jobs get `--signal=B:USR1@600`:
+10 min before the limit `step.sbatch` requeues the job itself (at most `MAX_REQUEUE=3` times), so a slow card
+or a preemption resumes from the last chunk instead of restarting the slide. `batch` refuses to run if any
+selected slide has no embedding, so a dependency of `afterany` on an embed array is safe. Override with
 `GPU_PARTITION=gpuq GPU_TIME=48:00:00`. The `free` account is capped at 32 CPUs for all of your running
 jobs combined, so jobs show `AssocGrpCpuLimit` while they wait.
 
