@@ -33,7 +33,7 @@
 <div id="side">
   <header>
     <div class="row"><b>CytoCluster</b>
-      <span class="tabs"><button id="t-l1" class="on" onclick="setLevel('l1')">L1</button><button id="t-l2" onclick="setLevel('l2')">L2</button><button id="t-rare" onclick="showRare()">Rare</button></span>
+      <span class="tabs"><button id="t-l1" class="on" onclick="setLevel('l1')">L1</button><button id="t-l2" onclick="setLevel('l2')">L2</button><button id="t-rare" onclick="showRare()" title="unsupervised outliers + top atypia-probe cells per slide">Candidates</button></span>
     </div>
     <div class="row" style="margin-top:6px">Reviewer <input id="who" size="10" placeholder="initials"></div>
     <div id="prog" class="mut" style="margin-top:6px"></div>
@@ -72,7 +72,7 @@ async function openCluster(id){
   const morph = Object.keys(d).filter(k => k.startsWith('med_')).map(k => `<tr><td>${esc(k.slice(4))}</td><td>${(+d[k]).toFixed(2)}</td><td class="mut">z ${(+d['z_'+k.slice(4)]).toFixed(1)}</td></tr>`).join('');
   const ex = k => (d.exemplars[k]||[]).map(c => img(c)).join('');
   $('#main').innerHTML = `
-    <h2>${esc(id)} <span class="mut" style="font-size:14px">${d.size.toLocaleString()} cells · ${d.n_slides} slides · slide entropy ${(+d.slide_entropy).toFixed(2)}${d.jaccard!=null?` · stability ${(+d.jaccard).toFixed(2)}`:''}${d.positive_enrichment!=null?` · ${(+d.positive_enrichment).toFixed(1)}× in known-positive slides`:''}</span></h2>
+    <h2>${esc(id)} <span class="mut" style="font-size:14px">${d.size.toLocaleString()} cells · ${d.n_slides} slides · slide entropy ${(+d.slide_entropy).toFixed(2)}${d.jaccard!=null?` · stability ${(+d.jaccard).toFixed(2)}`:''}${d.positive_enrichment!=null?` · ${(+d.positive_enrichment).toFixed(1)}× in known-positive slides`:''}${d.atypia_enrichment!=null?` · atypia top-1% ×${(+d.atypia_enrichment).toFixed(1)}`:''}</span></h2>
     <div class="mut">${esc(d.signature)}${sug?` &nbsp;|&nbsp; CONCH suggests: ${sug}`:''}${d.proxy_counts?` &nbsp;|&nbsp; proxy labels: ${esc(d.proxy_counts)}`:''}</div>
     <h3>Typical</h3><div class="grid">${ex('typical')}</div>
     <h3>Boundary (closest to other clusters)</h3><div class="grid">${ex('boundary')}</div>
@@ -117,7 +117,7 @@ async function showRare(){
   level='rare'; for (const t of ['l1','l2','rare']) $('#t-'+t).classList.toggle('on', t==='rare');
   const r = await api('/api/rare?n=120');
   const opts = taxonomy.map(t => `<option>${esc(t.id)}</option>`).join('');
-  $('#list').innerHTML = `<div class="cl mut">${r.total} unreviewed rare candidates</div>`;
+  $('#list').innerHTML = `<div class="cl mut">${r.total} unreviewed candidates (outliers + atypia)</div>`;
   $('#main').innerHTML = `<h2>Rare-cell candidates</h2><p class="mut">Click a cell to select, choose a label, apply. Ranked by outlier score within its cluster.</p>
     <div class="row"><select id="rlab">${opts}</select><button class="primary" onclick="labelRare()">Apply to selected</button></div>
     <div class="grid" id="rare">${r.cells.map(c => img(c.cell_id)).join('')}</div>`;

@@ -133,7 +133,8 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
         lab = latest_cluster_labels(store)
         df = df.merge(lab[["cluster", "label", "status"]], on="cluster", how="left") if len(lab) else df.assign(label=None, status=None)
         cols = [c for c in ["cluster", "parent", "size", "n_slides", "slide_entropy", "signature", "jaccard", "label",
-                            "status", "name1", "p1", "flag_single_slide", "flag_unstable", "rare_score_mean", "positive_enrichment"] if c in df]
+                            "status", "name1", "p1", "flag_single_slide", "flag_unstable", "rare_score_mean", "positive_enrichment", "atypia_mean",
+                            "atypia_enrichment"] if c in df]
         return JSONResponse([_clean(r) for r in df[cols].to_dict("records")])
 
     @app.get("/api/cluster/{cid}")

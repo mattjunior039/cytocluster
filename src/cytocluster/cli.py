@@ -327,20 +327,15 @@ def labels(config: str = ConfigOpt, overrides: list[str] = OverOpt):
         typer.echo(f"{len(lab)} labels (no detections yet on labelled slides)")
 
 
-# ----------------------------------------------------------------------------- stage 1: encoder benchmark
-@app.command()
-def bench(config: str = ConfigOpt, overrides: list[str] = OverOpt,
-          encoders: list[str] = typer.Option(None, "--encoder", help="default: encoders.benchmark"),
-          n_unlabelled: int = 20000):
-    """Benchmark frozen encoders x FOV x pooling on in-domain labels + public sets (kNN, linear, clustering, leakage)."""
-    from cytocluster.eval.bench import build_label_crops, run_bench, sample_public
+def _label_sets(cfg, names: list[str]) -> dict[str, pd.DataFrame]:
+    """Labelled crop sets shared by bench and atypia: ``geojson`` (crops centred on the cx_20260513 annotations,
+    built once under bench/sets) and public datasets (sampled ``bench.public_per_class`` per class)."""
+    from cytocluster.eval.bench import build_label_crops, sample_public
     from cytocluster.io.public import index_public
 
-    cfg, out = _setup("bench", config, overrides)
-    d = outputs_dir(cfg, "bench")
     sd = outputs_dir(cfg, "bench", "sets")
     sets: dict[str, pd.DataFrame] = {}
-    if "geojson" in cfg.bench.label_sets:
+    if "geojson" in names:
         p = sd / "geojson.parquet"
         if not p.exists():
             lab = pd.read_parquet(outputs_dir(cfg, "labels") / "geojson_labels.parquet")
@@ -348,7 +343,7 @@ def bench(config: str = ConfigOpt, overrides: list[str] = OverOpt,
             crops_ = build_label_crops(lab, _manifest(cfg), str(outputs_dir(cfg, "bench", "label_crops")), cfg)
             atomic_write_parquet(crops_.assign(group=crops_.slide_uid), p)
         sets["geojson"] = pd.read_parquet(p)
-    public = [s for s in cfg.bench.label_sets if s != "geojson"]
+    public = [s for s in names if s != "geojson"]
     if public:
         p = sd / "public_index.parquet"
         if not p.exists():
@@ -358,6 +353,20 @@ def bench(config: str = ConfigOpt, overrides: list[str] = OverOpt,
             g = g.assign(label=g.label_raw).reset_index(drop=True)
             atomic_write_parquet(g, sd / f"{src}.parquet")
             sets[src] = g
+    return sets
+
+
+# ----------------------------------------------------------------------------- stage 1: encoder benchmark
+@app.command()
+def bench(config: str = ConfigOpt, overrides: list[str] = OverOpt,
+          encoders: list[str] = typer.Option(None, "--encoder", help="default: encoders.benchmark"),
+          n_unlabelled: int = 20000):
+    """Benchmark frozen encoders x FOV x pooling on in-domain labels + public sets (kNN, linear, clustering, leakage)."""
+    from cytocluster.eval.bench import run_bench
+
+    cfg, out = _setup("bench", config, overrides)
+    d = outputs_dir(cfg, "bench")
+    sets = _label_sets(cfg, list(cfg.bench.label_sets))
     unl = None
     ci = _crop_index(cfg)
     if len(ci):
@@ -560,6 +569,68 @@ def rare(config: str = ConfigOpt, overrides: list[str] = OverOpt):
 
 
 @app.command()
+def atypia(config: str = ConfigOpt, overrides: list[str] = OverOpt, force: bool = ForceOpt):
+    """Weakly supervised atypia score for every cell: a linear probe on the frozen pipeline embeddings, trained on
+    the existing annotations (+ optional public sets) with a random-cell background class, validated
+    leave-one-slide-out (within-slide AUROC)."""
+    import joblib
+
+    from cytocluster.cluster.hier import stratified_subsample
+    from cytocluster.embed.extract import CropDataset, embed_dataset
+    from cytocluster.encoders.registry import build_encoder
+    from cytocluster.rare.atypia import GEOJSON_MAP, PUBLIC_MAP, fit_atypia, score_cells
+    from cytocluster.utils.common import l2norm
+
+    cfg, _ = _setup("atypia", config, overrides)
+    a = cfg.atypia
+    name = _embed_name(cfg)
+    d = outputs_dir(cfg, "atypia")
+    sets = _label_sets(cfg, ["geojson", *a.public])
+    enc: list = []
+
+    def emb(set_name: str, df: pd.DataFrame, fov) -> np.ndarray:
+        p = d / f"{name}__{set_name}.npy"
+        if p.exists() and not force and len(np.load(p, mmap_mode="r")) == len(df):
+            return np.load(p)
+        if not enc:
+            enc.extend(build_encoder(cfg.embed.encoder, cfg, cfg.embed.checkpoint))
+        X = embed_dataset(enc[0], CropDataset(df.reset_index(drop=True), enc[1], fov), [cfg.embed.pooling],
+                          get_device(cfg.run.device), cfg.embed.batch_size, cfg.run.num_workers, "none",
+                          cfg.embed.fp16)[cfg.embed.pooling]
+        np.save(p, X.astype(np.float32))
+        return X
+
+    lab = sets["geojson"]
+    lab = lab[lab.label.isin(GEOJSON_MAP)].reset_index(drop=True)
+    X_lab = l2norm(np.asarray(emb("geojson", lab, cfg.embed.fov_um), dtype=np.float32))
+    y_lab = lab.label.map(GEOJSON_MAP).to_numpy(object)
+    X_pub, y_pub = [], []
+    for s in a.public:
+        df = sets[s].assign(y=lambda t, s=s: t.label.map(PUBLIC_MAP[s])).dropna(subset=["y"]).reset_index(drop=True)
+        X_pub.append(l2norm(np.asarray(emb(s, df, None), dtype=np.float32)))
+        y_pub.append(df.y.to_numpy(object))
+    cells, X = _load_slide_embeddings(cfg, name)
+    pp = outputs_dir(cfg, "labels") / "proxy.parquet"
+    labelled = set(pd.read_parquet(pp).cell_id) if pp.exists() else set()
+    pool = np.flatnonzero(~cells.cell_id.isin(labelled).to_numpy())
+    bg = pool[stratified_subsample(cells.iloc[pool], int(a.n_background), seed=cfg.run.seed)]
+    model, res, oof = fit_atypia(X_lab, y_lab, lab.group.astype(str).to_numpy(), l2norm(X[bg]),
+                                 np.vstack(X_pub) if X_pub else None, np.concatenate(y_pub) if y_pub else None,
+                                 tuple(a.C_grid))
+    res.to_csv(d / "loso.csv", index=False)
+    atomic_write_parquet(lab[["cell_id", "slide_uid", "label"]].assign(oof_atypia=oof), d / "loso_oof.parquet")
+    joblib.dump(model, d / "probe.joblib")
+    sc = pd.concat([score_cells(model, l2norm(X[s: s + 500_000])) for s in range(0, len(X), 500_000)],
+                   ignore_index=True)
+    sc.insert(0, "cell_id", cells.cell_id.values)
+    atomic_write_parquet(sc, d / "atypia.parquet")
+    sel = res[res.selected].iloc[0]
+    typer.echo(res.round(3).to_string())
+    typer.echo(f"selected {sel.train} C={sel.C}: within-slide AUROC {sel.auc_within:.3f} ({sel.n_slides} slides); "
+               f"scored {len(sc)} cells -> {d}")
+
+
+@app.command()
 def name(config: str = ConfigOpt, overrides: list[str] = OverOpt, per_cluster: int = 200):
     """CONCH zero-shot suggestions for each cluster (shown to the reviewer; never used as ground truth)."""
     import torch
@@ -602,6 +673,9 @@ def _review_cells(cfg) -> tuple[pd.DataFrame, np.ndarray]:
     rp = outputs_dir(cfg, "rare") / "rare.parquet"
     if rp.exists():
         df = df.merge(pd.read_parquet(rp)[["cell_id", "rare_score", "rare_candidate"]], on="cell_id", how="left")
+    ap = outputs_dir(cfg, "atypia") / "atypia.parquet"
+    if ap.exists():
+        df = df.merge(pd.read_parquet(ap, columns=["cell_id", "atypia_score"]), on="cell_id", how="left")
     pp = outputs_dir(cfg, "labels") / "proxy.parquet"
     if pp.exists():
         df = df.merge(pd.read_parquet(pp)[["cell_id", "label"]], on="cell_id", how="left")

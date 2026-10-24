@@ -7,7 +7,7 @@ slides ─► QC ─► detect/segment ─► cell crops (96 µm, tar shards) �
                                         │
         encoder benchmark (CytoFM, UNI2-h, Virchow2, CONCH, …) ─► winner ─► continued SSL (DINO+iBOT on CytoFM)
                                         │
-          embeddings ─► batch correction (auto) ─► L1/L2 clustering (stability-selected) ─► rare-cell scores
+          embeddings ─► batch correction (auto) ─► L1/L2 clustering (stability-selected) ─► rare-cell + atypia scores
                                         │                                                       │
                      CONCH zero-shot suggestions ─► review bundle ─► review app (exemplars, Wilson purity check)
                                                                           │
@@ -41,7 +41,7 @@ Each step can also run directly, e.g. `cytocluster detect -o run.tag=dev -o slid
 cytocluster review-serve -o run.tag=$TAG            # on the cluster node; binds 127.0.0.1:8765 only
 ssh -N -L 8765:localhost:8765 -J <netid>@discovery8.dartmouth.edu <netid>@<node>   # laptop; then open http://localhost:8765
 ```
-For each cluster, propose a label from the exemplars. Then load a random batch and click the cells that do **not** fit. The app tells you whether to accept, sample more, or split. A *Rare* tab ranks outlier cells for individual labelling. Every action is written to an audit table in `review.sqlite`.
+For each cluster, propose a label from the exemplars. Then load a random batch and click the cells that do **not** fit. The app tells you whether to accept, sample more, or split. A *Candidates* tab lists cells for individual labelling: unsupervised outliers plus, from every slide, the top cells of a weakly supervised atypia probe. The probe is a linear model on the frozen embeddings, trained on the annotated geojson cells and optionally on public sets. It is chosen by leave-one-slide-out, within-slide AUROC; see `outputs/<tag>/atypia/loso.csv`. Every action is written to an audit table in `review.sqlite`.
 
 ## Layout
 | Path | Contents |

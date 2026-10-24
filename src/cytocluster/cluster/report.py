@@ -26,6 +26,7 @@ def report_cards(cells: pd.DataFrame, level: str, stability: pd.DataFrame | None
     pos = cells.slide_status.eq("positive") if "slide_status" in cells else None
     pos_base = float(pos.mean()) if pos is not None else 0.0
     slide_tot = cells.slide_uid.value_counts()
+    aty_hi = cells.atypia_score.quantile(0.99) if "atypia_score" in cells else None
     for cid, g in cells.groupby(level):
         vc = g.slide_uid.value_counts()
         share = vc / slide_tot.reindex(vc.index)  # fraction of each slide's cells that fall in this cluster
@@ -53,6 +54,10 @@ def report_cards(cells: pd.DataFrame, level: str, stability: pd.DataFrame | None
             r["assign_conf_mean"] = float(g.assign_conf.mean())
         if "rare_score" in g:
             r["rare_score_mean"] = float(g.rare_score.mean())
+        if aty_hi is not None:
+            r["atypia_mean"] = float(g.atypia_score.mean())
+            # share of the cluster in the top 1% of atypia scores overall (1.0 = no enrichment)
+            r["atypia_enrichment"] = float((g.atypia_score > aty_hi).mean() / 0.01)
         if feats:
             med = g[feats].median()
             for f in feats:

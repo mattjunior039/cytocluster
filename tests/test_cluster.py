@@ -269,3 +269,40 @@ def test_compartments(cfg, monkeypatch):
     assert set(cli._compartments(cfg, cells)) == {"C"}
     cfg.cluster.compartments = False
     assert set(cli._compartments(cfg, cells)) == {"C"}
+
+
+def test_fit_atypia_within_slide():
+    from cytocluster.rare.atypia import fit_atypia, score_cells, within_slide_auc
+
+    rng = np.random.default_rng(0)
+    d = 32
+    direction = rng.normal(0, 1, d)
+    X, y, g = [], [], []
+    for s in range(5):
+        offset = rng.normal(0, 2, d)  # strong slide effect
+        for lab, n in (("benign", 40), ("lsil", 15), ("hsil", 15)):
+            shift = {"benign": 0, "lsil": 1.0, "hsil": 2.0}[lab]
+            X.append(rng.normal(0, 1, (n, d)) + offset + shift * direction)
+            y += [lab] * n
+            g += [f"s{s}"] * n
+    X, y, g = np.vstack(X).astype(np.float32), np.array(y, object), np.array(g)
+    bg = rng.normal(0, 1, (200, d)).astype(np.float32) - 3 * direction
+    model, res, oof = fit_atypia(X, y, g, bg, C_grid=(0.1,))
+    assert res.selected.sum() == 1 and res.auc_within.max() > 0.85
+    auc, n = within_slide_auc((y != "benign").astype(int), oof, g)
+    assert n == 5 and auc > 0.85
+    sc = score_cells(model, np.vstack([X, bg]))
+    assert {"atypia_score", "p_background", "p_hsil"} <= set(sc) and sc.atypia_score.between(0, 1).all()
+    assert sc.atypia_score[len(X):].mean() < sc.atypia_score[:len(X)][y != "benign"].mean()
+
+
+def test_candidate_list():
+    from cytocluster.review.build import candidate_list
+
+    cells = pd.DataFrame({"cell_id": [f"c{i}" for i in range(8)], "slide_uid": list("aaaabbbb"),
+                          "l1": "C00", "l2": "C00.00", "rare_score": [8, 7, 6, 5, 4, 3, 2, 1],
+                          "atypia_score": [0.1, 0.2, 0.3, 0.9, 0.1, 0.8, 0.2, 0.3]})
+    c = candidate_list(cells, n_rare=2, per_slide=1)
+    assert set(c.cell_id) == {"c0", "c1", "c3", "c5"}
+    assert c.set_index("cell_id").why.to_dict()["c0"] == "outlier" and c.cell_id.is_unique
+    assert set(c[c.why == "atypia"].slide_uid) == {"a", "b"}

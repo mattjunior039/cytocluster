@@ -161,6 +161,12 @@ rare:
   top_frac: 0.002
   min_l1_size: 200
 
+atypia:
+  public: [herlev, sipakmed, riva]  # offered to the probe; kept only if leave-one-slide-out AUROC improves
+  n_background: 6000          # slide-balanced random detected objects = "background" class (RBCs, leukocytes...)
+  C_grid: [0.01, 0.1, 1.0]
+  top_per_slide: 50           # review: highest-atypia cells of every slide added to the candidate list
+
 review:
   host: 127.0.0.1
   port: 8765

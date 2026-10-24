@@ -20,6 +20,26 @@ CROP_COLS = ["cell_id", "shard", "shard_dir", "off_jpg", "len_jpg", "off_mask_pn
              "len_ctx_jpg", "crop_mpp"]
 
 
+def candidate_list(cells: pd.DataFrame, n_rare: int, per_slide: int) -> pd.DataFrame:
+    """Cells to review individually: the top unsupervised outliers (``rare_score``) and, slide-balanced so one
+    heavily abnormal slide cannot fill the list, the top ``per_slide`` atypia-probe cells of every slide.
+    Interleaved by rank within each source; ``why`` says which list(s) a cell came from."""
+    cols = ["cell_id", "slide_uid", "l1", "l2"] + [c for c in ("rare_score", "atypia_score") if c in cells]
+    parts = []
+    if "rare_score" in cells:
+        parts.append(cells.nlargest(n_rare, "rare_score")[cols].assign(why="outlier"))
+    if "atypia_score" in cells and per_slide:
+        top = cells.sort_values("atypia_score", ascending=False, kind="stable").groupby("slide_uid").head(per_slide)
+        parts.append(top[cols].assign(why="atypia"))
+    if not parts:
+        return pd.DataFrame()
+    parts = [p.assign(_rank=np.arange(len(p))) for p in parts]
+    df = pd.concat(parts, ignore_index=True)
+    why = df.groupby("cell_id").why.agg(lambda s: "+".join(sorted(set(s))))
+    df = df.sort_values(["_rank", "why"], kind="stable").drop_duplicates("cell_id")
+    return df.assign(why=df.cell_id.map(why)).drop(columns="_rank").reset_index(drop=True)
+
+
 def build_bundle(cells: pd.DataFrame, Z: np.ndarray, out_dir: str | Path, cfg, stability: pd.DataFrame | None = None,
                  names: pd.DataFrame | None = None, pool_per_cluster: int = 600, n_rare: int = 2000) -> Path:
     """``cells`` rows align with ``Z``; must contain cell_id, slide_uid, l1, l2 and crop-index columns."""
@@ -55,9 +75,7 @@ def build_bundle(cells: pd.DataFrame, Z: np.ndarray, out_dir: str | Path, cfg, s
                 pool_rows.append({"cluster": c, "level": level, "order": k, "cell_id": cells.cell_id.iat[i]})
     ex = pd.DataFrame(ex_rows)
     pool = pd.DataFrame(pool_rows)
-    rare = pd.DataFrame()
-    if "rare_score" in cells:
-        rare = cells.nlargest(n_rare, "rare_score")[["cell_id", "slide_uid", "l1", "l2", "rare_score"]]
+    rare = candidate_list(cells, n_rare, int(cfg.get("atypia", {}).get("top_per_slide", 50)))
     shown = set(ex.cell_id) | set(pool.cell_id) | set(rare.cell_id if len(rare) else [])
     cols = [c for c in CROP_COLS if c in cells]
     crop_index = cells.loc[cells.cell_id.isin(shown), cols + [c for c in ("slide_uid", "l1", "l2") if c in cells]]
