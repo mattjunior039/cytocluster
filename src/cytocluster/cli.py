@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -380,7 +381,7 @@ def bench(config: str = ConfigOpt, overrides: list[str] = OverOpt,
 @app.command()
 def embed(config: str = ConfigOpt, overrides: list[str] = OverOpt, force: bool = ForceOpt):
     """Embed every crop with embed.encoder (+ embed.checkpoint for the SSL-adapted model)."""
-    from cytocluster.embed.extract import CropDataset, embed_dataset, save_embeddings
+    from cytocluster.embed.extract import CropDataset, embed_dataset, embed_resumable, save_embeddings
     from cytocluster.encoders.registry import build_encoder
 
     cfg, _ = _setup("embed", config, overrides)
@@ -394,11 +395,17 @@ def embed(config: str = ConfigOpt, overrides: list[str] = OverOpt, force: bool =
         if model is None:
             model, info = build_encoder(cfg.embed.encoder, cfg, cfg.embed.checkpoint)
         idx = pd.read_parquet(outputs_dir(cfg, "crops") / f"{r.slide_uid}.index.parquet")
-        X = embed_dataset(model, CropDataset(idx, info, cfg.embed.fov_um), [cfg.embed.pooling], dev,
-                          cfg.embed.batch_size, cfg.run.num_workers, "none", cfg.embed.fp16)[cfg.embed.pooling]
+
+        def _run(part, _idx=idx, _model=model, _info=info):
+            ds = CropDataset(_idx.iloc[part].reset_index(drop=True), _info, cfg.embed.fov_um)
+            return embed_dataset(_model, ds, [cfg.embed.pooling], dev, cfg.embed.batch_size, cfg.run.num_workers,
+                                 "none", cfg.embed.fp16)[cfg.embed.pooling]
+
+        X = embed_resumable(_run, len(idx), d / f"{r.slide_uid}.part", int(cfg.embed.chunk_cells))
         save_embeddings(str(d / r.slide_uid), idx.cell_id.tolist(), X,
                         {"encoder": cfg.embed.encoder, "checkpoint": cfg.embed.checkpoint, "fov_um": cfg.embed.fov_um,
                          "pooling": cfg.embed.pooling})
+        shutil.rmtree(d / f"{r.slide_uid}.part", ignore_errors=True)
         log.info("%s: %s", r.slide_uid, X.shape)
 
 

@@ -113,6 +113,36 @@ def embed_dataset(model: torch.nn.Module, ds: Dataset, poolings: list[str], devi
     return {p: np.concatenate(v) if v else np.zeros((0, 0), np.float32) for p, v in out.items()}
 
 
+def embed_resumable(run, n: int, part_dir, chunk: int) -> np.ndarray:
+    """``run(rows) -> [len(rows), D]`` over ``range(n)`` in chunks saved under ``part_dir``, so a preempted or
+    timed-out job resumes from the last finished chunk. Parts are float16 (what is stored anyway)."""
+    import json
+    import shutil
+    from pathlib import Path
+
+    part_dir = Path(part_dir)
+    spec = {"n": int(n), "chunk": int(chunk)}
+    sp = part_dir / "spec.json"
+    if part_dir.exists() and (not sp.exists() or json.loads(sp.read_text()) != spec):
+        shutil.rmtree(part_dir)
+    part_dir.mkdir(parents=True, exist_ok=True)
+    sp.write_text(json.dumps(spec))
+    parts = []
+    for i, lo in enumerate(range(0, n, chunk)):
+        f = part_dir / f"{i:05d}.npy"
+        if f.exists():
+            log.info("resume: chunk %d (rows %d-%d) already embedded", i, lo, min(lo + chunk, n))
+        else:
+            X = run(np.arange(lo, min(lo + chunk, n))).astype(np.float16)
+            tmp = part_dir / f".{i:05d}.tmp.npy"
+            np.save(tmp, X)
+            tmp.rename(f)
+        parts.append(f)
+    if not parts:
+        return np.zeros((0, 0), np.float16)
+    return np.concatenate([np.load(f) for f in parts])
+
+
 def save_embeddings(path: str, cell_ids: list[str], emb: np.ndarray, meta: dict | None = None) -> None:
     """Embeddings are stored as float16 .npy + aligned parquet of ids (fast mmap loading)."""
     import json

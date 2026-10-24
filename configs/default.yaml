@@ -95,6 +95,7 @@ embed:
   fov_um: 64.0                # physical FOV fed to the encoder (centre-cropped from the stored crop)
   batch_size: 256
   fp16: true
+  chunk_cells: 50000          # per-slide checkpoint size: preempted/timed-out embed jobs resume from the last chunk
 
 bench:
   fovs_um: [48.0, 64.0, 96.0]

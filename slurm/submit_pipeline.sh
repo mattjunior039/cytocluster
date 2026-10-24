@@ -38,11 +38,12 @@ PY
 )}"
 ARRAY_CPU="0-$(( N_SLIDES < 50 ? N_SLIDES-1 : 49 ))%50"   # tasks round-robin over slides
 # GPU: gpuq is small, gpu_preempt has idle cards but an 8 h limit and may requeue a task. Per-slide outputs are
-# skipped when present, so a requeued task only redoes its current slide. More tasks => each fits in 8 h.
+# skipped when present and embed checkpoints every embed.chunk_cells, so a requeued task (preempted, or
+# self-requeued 10 min before the limit, at most MAX_REQUEUE=3 times) loses little work.
 GPU_TASKS="${GPU_TASKS:-32}"; GPU_MAX="${GPU_MAX:-8}"                 # array size / max concurrent (be polite)
 ARRAY_GPU="0-$(( N_SLIDES < GPU_TASKS ? N_SLIDES-1 : GPU_TASKS-1 ))%$GPU_MAX"
 GPU_PARTITION="${GPU_PARTITION:-gpuq,gpu_preempt}"
-GPU="--partition=$GPU_PARTITION --gres=gpu:1 --requeue"
+GPU="--partition=$GPU_PARTITION --gres=gpu:1 --requeue --signal=B:USR1@600"   # step.sbatch requeues before the limit
 GPU_TIME="${GPU_TIME:-8:00:00}"
 ACCT=${SBATCH_ACCOUNT:+--account=$SBATCH_ACCOUNT}
 CL_MEM="${BIG_MEM:-128G}"; RV_MEM="${BIG_MEM:-96G}"

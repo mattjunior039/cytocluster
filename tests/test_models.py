@@ -122,3 +122,28 @@ def test_embed_dataset_shapes(tmp_path, cfg, synthetic, vit):
     ids, X = load_embeddings(str(tmp_path / "e.npy"))
     assert list(ids) == idx.cell_id.tolist() and np.allclose(X, out["cls"], atol=1e-2)
     assert isinstance(ids, pd.Series)
+
+
+def test_embed_resumable(tmp_path):
+    from cytocluster.embed.extract import embed_resumable
+
+    full = np.arange(23 * 4, dtype=np.float32).reshape(23, 4)
+    calls = []
+
+    def run(rows, fail_at=None):
+        calls.append(int(rows[0]))
+        if fail_at is not None and rows[0] >= fail_at:
+            raise RuntimeError("preempted")
+        return full[rows]
+
+    d = tmp_path / "S1.part"
+    with pytest.raises(RuntimeError):
+        embed_resumable(lambda r: run(r, fail_at=10), 23, d, 5)
+    assert calls == [0, 5, 10] and len(list(d.glob("0*.npy"))) == 2
+    calls.clear()
+    X = embed_resumable(run, 23, d, 5)
+    assert calls == [10, 15, 20]  # finished chunks are not recomputed
+    assert X.dtype == np.float16 and np.array_equal(X, full.astype(np.float16))
+    calls.clear()
+    embed_resumable(run, 23, d, 7)  # different chunking -> stale parts discarded
+    assert calls == [0, 7, 14, 21]
