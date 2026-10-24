@@ -89,6 +89,11 @@ def test_full_pipeline(pipeline, monkeypatch):
     # a combined-encoder variant shares crops/embeddings but writes its own downstream outputs
     v = ("-o", "embed.name=cytofm+alt", "-o", "run.variant=combo")
     run("embed", "-o", "embed.name=alt", "-o", "embed.fov_um=48")
+    one = sorted((out / "embed" / "alt").glob("*.ids.parquet"))[0]
+    one.rename(one.with_suffix(".bak"))                            # a failed embed task must not drop a slide
+    with pytest.raises(AssertionError, match="not embedded"):
+        run("batch", *v)
+    one.with_suffix(".bak").rename(one)
     run("batch", *v)
     run("cluster", *v)
     run("atypia", *v, "-o", "atypia.public=[]", "-o", "atypia.n_background=20", "-o", "atypia.C_grid=[0.1]")

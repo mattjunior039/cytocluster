@@ -460,6 +460,11 @@ def batch(config: str = ConfigOpt, overrides: list[str] = OverOpt, fit_n: int = 
     cfg, _ = _setup("batch", config, overrides)
     name = _embed_name(cfg)
     emb = _load_slide_embeddings(cfg, name)
+    # SlideEmbeddings keeps whatever is on disk: refuse to silently drop a slide whose embed task failed
+    missing = sorted(set(_slides(cfg, require="crops").slide_uid) - set(emb.uids))
+    if missing:
+        raise typer.BadParameter(f"{len(missing)} slide(s) not embedded under {name}: {missing[:10]} "
+                                 "(re-run embed, or restrict with -o slides.include=[...])")
     cells = emb.cells.copy()
     man = _manifest(cfg)
     key = cfg.batch.key if cfg.batch.key in man else "slide_uid"
