@@ -256,6 +256,22 @@ def test_name_clusters_debias():
     assert deb.name1.tolist() == ["a", "b"] and (deb.raw_name1 == "c").all()
 
 
+def test_validate_zeroshot():
+    import pandas as pd
+
+    from cytocluster.naming.zeroshot import validate_zeroshot
+
+    rng = np.random.default_rng(0)
+    T = np.eye(3, 8)
+    lab = pd.Series(["asc_h_hsil"] * 40 + ["benign_unspecified"] * 60)
+    E = np.where(lab.to_numpy()[:, None] == "asc_h_hsil", T[0], T[1]) + rng.normal(0, 0.2, (100, 8))
+    E /= np.linalg.norm(E, axis=1, keepdims=True)
+    good = validate_zeroshot(E, lab, ["asc_h_hsil", "squamous_superficial", "rbc"], T, E)
+    assert good["n_abnormal"] == 40 and good["auroc_abnormal_debiased"] > 0.95 and good["auroc_hsil_raw"] > 0.95
+    bad = validate_zeroshot(E, lab, ["squamous_superficial", "asc_h_hsil", "rbc"], T, E)  # prompts swapped
+    assert bad["auroc_abnormal_debiased"] < 0.1
+
+
 def test_compartments(cfg, monkeypatch):
     import cytocluster.cli as cli
 

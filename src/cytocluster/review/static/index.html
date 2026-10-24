@@ -62,7 +62,7 @@ async function loadList(){
     <b>${esc(c.cluster)}</b> ${c.status?`<span class="pill ${esc(c.status)}">${esc(c.label||c.status)}</span>`:''}
     ${c.flag_single_slide?'<span class="pill mixed" title="one slide accounts for &gt;50% of this cluster after adjusting for slide size">1-slide</span>':''}${c.flag_unstable?'<span class="pill proposed">unstable</span>':''}
     <div class="meta">${c.size.toLocaleString()} cells · ${c.n_slides} slides · ${esc(c.signature||'')}</div>
-    ${c.name1?`<div class="meta">suggest: ${esc(c.name1)} (${(c.p1*100).toFixed(0)}%)</div>`:''}</div>`).join('');
+    ${c.name1?`<div class="meta">suggest${c.name_status==='validated'?'':' (unvalidated)'}: ${esc(c.name1)} (${(c.p1*100).toFixed(0)}%)</div>`:''}</div>`).join('');
   progress();
 }
 async function openCluster(id){
@@ -73,7 +73,7 @@ async function openCluster(id){
   const ex = k => (d.exemplars[k]||[]).map(c => img(c)).join('');
   $('#main').innerHTML = `
     <h2>${esc(id)} <span class="mut" style="font-size:14px">${d.size.toLocaleString()} cells · ${d.n_slides} slides · slide entropy ${(+d.slide_entropy).toFixed(2)}${d.jaccard!=null?` · stability ${(+d.jaccard).toFixed(2)}`:''}${d.positive_enrichment!=null?` · ${(+d.positive_enrichment).toFixed(1)}× in known-positive slides`:''}${d.atypia_enrichment!=null?` · atypia top-1% ×${(+d.atypia_enrichment).toFixed(1)}`:''}</span></h2>
-    <div class="mut">${esc(d.signature)}${sug?` &nbsp;|&nbsp; CONCH suggests: ${sug}`:''}${d.proxy_counts?` &nbsp;|&nbsp; proxy labels: ${esc(d.proxy_counts)}`:''}</div>
+    <div class="mut">${esc(d.signature)}${sug?` &nbsp;|&nbsp; CONCH suggests${d.name_status==='validated'?'':' (unvalidated)'}: ${sug}`:''}${d.proxy_counts?` &nbsp;|&nbsp; proxy labels: ${esc(d.proxy_counts)}`:''}</div>
     <h3>Typical</h3><div class="grid">${ex('typical')}</div>
     <h3>Boundary (closest to other clusters)</h3><div class="grid">${ex('boundary')}</div>
     <h3>Outliers</h3><div class="grid">${ex('outlier')}</div>

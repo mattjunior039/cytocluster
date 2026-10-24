@@ -660,7 +660,13 @@ def name(config: str = ConfigOpt, overrides: list[str] = OverOpt, per_cluster: i
 
     from cytocluster.embed.extract import CropDataset
     from cytocluster.encoders.registry import build_encoder
-    from cytocluster.naming.zeroshot import image_embeddings, load_prompts, name_clusters, text_embeddings
+    from cytocluster.naming.zeroshot import (
+        image_embeddings,
+        load_prompts,
+        name_clusters,
+        text_embeddings,
+        validate_zeroshot,
+    )
 
     cfg, _ = _setup("name", config, overrides)
     dev = get_device(cfg.run.device)
@@ -670,16 +676,37 @@ def name(config: str = ConfigOpt, overrides: list[str] = OverOpt, per_cluster: i
     wrapper, info = build_encoder("conch", cfg)
     clip = wrapper.model.to(dev).eval()
     names_, T = text_embeddings(clip, load_prompts(_taxonomy_path(cfg)), dev)
-    embs = []
-    dl = DataLoader(CropDataset(idx, info, cfg.embed.fov_um), batch_size=128, num_workers=cfg.run.num_workers)
-    with torch.no_grad():
-        for x, _ in dl:
-            embs.append(image_embeddings(clip, x, dev).float().cpu().numpy())
-    E = np.concatenate(embs)
     T = T.float().cpu().numpy()
+
+    def _embed(ix):
+        embs = []
+        dl = DataLoader(CropDataset(ix, info, cfg.embed.fov_um), batch_size=128, num_workers=cfg.run.num_workers)
+        with torch.no_grad():
+            for x, _ in dl:
+                embs.append(image_embeddings(clip, x, dev).float().cpu().numpy())
+        return np.concatenate(embs)
+
+    E = _embed(idx)
     out = pd.concat([name_clusters(E, idx.l1.to_numpy(), names_, T), name_clusters(E, idx.l2.to_numpy(), names_, T)])
-    atomic_write_parquet(out, outputs_dir(cfg, "naming") / "names.parquet")
+    val: dict = {"status": "unvalidated", "min_auroc": float(cfg.naming.min_auroc)}
+    pp = outputs_dir(cfg, "labels") / "proxy.parquet"
+    if pp.exists():
+        pr = pd.read_parquet(pp, columns=["cell_id", "label"])
+        pr = pr.sample(n=min(len(pr), int(cfg.naming.max_validation_cells)), random_state=0)
+        pix = _crop_index(cfg).merge(pr, on="cell_id")
+        if len(pix):
+            val.update(validate_zeroshot(_embed(pix), pix.label, names_, T, E))
+            auc = val.get("auroc_abnormal_debiased")
+            if auc is not None:
+                val["status"] = "validated" if auc >= val["min_auroc"] else "failed"
+    out["name_status"] = val["status"]
+    d = outputs_dir(cfg, "naming")
+    atomic_write_parquet(out, d / "names.parquet")
+    (d / "validation.json").write_text(json.dumps(val, indent=2))
     typer.echo(out.head(20).to_string())
+    typer.echo(f"zero-shot validation: {json.dumps(val)}")
+    if val["status"] == "failed":
+        typer.echo("CONCH suggestions do not separate abnormal from benign proxy-labelled cells; review-build will omit them")
 
 
 # ----------------------------------------------------------------------------- stage 4: review + propagation
@@ -718,6 +745,9 @@ def review_build(config: str = ConfigOpt, overrides: list[str] = OverOpt):
     stab = pd.read_parquet(outputs_dir(cfg, "cluster") / "stability.parquet")
     np_ = outputs_dir(cfg, "naming") / "names.parquet"
     names_ = pd.read_parquet(np_) if np_.exists() else None
+    if names_ is not None and "name_status" in names_ and (names_.name_status == "failed").all():
+        log.warning("CONCH names failed validation against proxy labels (naming/validation.json); not shown")
+        names_ = None
     p = build_bundle(df, Z, outputs_dir(cfg, "review", "bundle"), cfg, stab, names_)
     typer.echo(f"bundle -> {p}")
 

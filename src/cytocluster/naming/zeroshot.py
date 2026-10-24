@@ -41,6 +41,22 @@ def image_embeddings(clip_model, x: torch.Tensor, device: str) -> torch.Tensor:
     return clip_model.encode_image(x.to(device), proj_contrast=True, normalize=True)
 
 
+def _softmax(L: np.ndarray) -> np.ndarray:
+    L = L - L.max(1, keepdims=True)
+    P = np.exp(L)
+    return P / P.sum(1, keepdims=True)
+
+
+def class_probs(S: np.ndarray, ref: np.ndarray | None = None, logit_scale: float = 100.0,
+                debias: bool = True) -> np.ndarray:
+    """Per-cell class probabilities from image-text similarities ``S``. Debiased: each class similarity is
+    z-scored with the statistics of ``ref`` (default ``S``), the dataset sample the names are relative to."""
+    if not debias:
+        return _softmax(logit_scale * S)
+    ref = S if ref is None else ref
+    return _softmax((S - ref.mean(0)) / (ref.std(0) + 1e-6))
+
+
 def name_clusters(img_emb: np.ndarray, clusters: np.ndarray, class_names: list[str], text_emb: np.ndarray,
                   logit_scale: float = 100.0, top: int = 3, debias: bool = True) -> pd.DataFrame:
     """Average per-cell softmax over classes within each cluster (more robust than centroid matching).
@@ -48,15 +64,9 @@ def name_clusters(img_emb: np.ndarray, clusters: np.ndarray, class_names: list[s
     Out of domain, one prompt can out-score all others on every cell (CLIP prior bias). With ``debias`` each
     class similarity is z-scored over the sampled cells, so names mean "most unusually similar to this cluster
     relative to the dataset". The raw (biased) top-1 is kept as ``raw_name1``/``raw_p1``."""
-
-    def _softmax(L):
-        L = L - L.max(1, keepdims=True)
-        P = np.exp(L)
-        return P / P.sum(1, keepdims=True)
-
     S = img_emb @ text_emb.T
-    P_raw = _softmax(logit_scale * S)
-    P = _softmax((S - S.mean(0)) / (S.std(0) + 1e-6)) if debias else P_raw
+    P_raw = class_probs(S, logit_scale=logit_scale, debias=False)
+    P = class_probs(S, debias=True) if debias else P_raw
     rows = []
     for c in np.unique(clusters):
         m = clusters == c
@@ -66,3 +76,27 @@ def name_clusters(img_emb: np.ndarray, clusters: np.ndarray, class_names: list[s
                      **{f"p{i + 1}": float(p[j]) for i, j in enumerate(o)},
                      "raw_name1": class_names[int(pr.argmax())], "raw_p1": float(pr.max())})
     return pd.DataFrame(rows)
+
+
+def validate_zeroshot(img_emb: np.ndarray, labels: pd.Series, class_names: list[str], text_emb: np.ndarray,
+                      ref_emb: np.ndarray, logit_scale: float = 100.0) -> dict:
+    """Check the suggestions against proxy labels before showing them to a reviewer.
+
+    AUROC of the summed probability of the abnormal classes (abnormal vs benign proxy labels) and of the HSIL
+    class (HSIL vs the rest), for the debiased probabilities that the names use and for the raw ones."""
+    from sklearn.metrics import roc_auc_score
+
+    from cytocluster.eval.clusters import is_abnormal
+
+    S, S_ref = img_emb @ text_emb.T, ref_emb @ text_emb.T
+    ab = is_abnormal(pd.Series(class_names)).to_numpy()
+    y_ab = is_abnormal(labels.reset_index(drop=True)).to_numpy()
+    y_hs = labels.reset_index(drop=True).str.contains("hsil", case=False).to_numpy()
+    hs = [i for i, c in enumerate(class_names) if "hsil" in c.lower()]
+    out: dict = {"n_labelled": int(len(labels)), "n_abnormal": int(y_ab.sum()), "n_hsil": int(y_hs.sum())}
+    for kind, P in (("debiased", class_probs(S, S_ref)), ("raw", class_probs(S, logit_scale=logit_scale, debias=False))):
+        if 0 < y_ab.sum() < len(y_ab) and ab.any():
+            out[f"auroc_abnormal_{kind}"] = float(roc_auc_score(y_ab, P[:, ab].sum(1)))
+        if 0 < y_hs.sum() < len(y_hs) and hs:
+            out[f"auroc_hsil_{kind}"] = float(roc_auc_score(y_hs, P[:, hs].sum(1)))
+    return out

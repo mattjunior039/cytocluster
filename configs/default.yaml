@@ -188,3 +188,6 @@ propagate:
 
 naming:
   conch_prompts: configs/taxonomy.yaml
+  min_auroc: 0.7             # suggestions are dropped from the review app unless P(abnormal classes) separates
+                              # abnormal from benign proxy-labelled cells at least this well (naming/validation.json)
+  max_validation_cells: 5000
