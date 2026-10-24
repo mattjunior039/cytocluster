@@ -35,12 +35,15 @@ class SlideEmbeddings:
         self._pos: list[list[np.ndarray]] = []  # per slide, per dir: row positions of the common cells
         cells = []
         for uid in self.uids:
-            ids = [pd.read_parquet(d / f"{uid}.ids.parquet").cell_id.to_numpy() for d in self.dirs]
+            ids = [pd.Index(pd.read_parquet(d / f"{uid}.ids.parquet").cell_id) for d in self.dirs]
             keep = ids[0]
-            for i in ids[1:]:
-                keep = keep[np.isin(keep, i)]
-            self._pos.append([pd.Series(np.arange(len(i)), index=i).loc[keep].to_numpy() if len(ids) > 1
-                              else np.arange(len(i)) for i in ids])
+            if all(i.equals(keep) for i in ids[1:]):   # usual case: every encoder embedded the same crop index
+                self._pos.append([np.arange(len(keep))] * len(ids))
+            else:                                       # hash joins (np.isin on string ids is ~quadratic)
+                for i in ids[1:]:
+                    keep = keep[keep.isin(i)]
+                self._pos.append([i.get_indexer(keep) for i in ids])
+            keep = keep.to_numpy()
             cells.append(pd.DataFrame({"cell_id": keep, "slide_uid": uid}))
         self.cells = pd.concat(cells, ignore_index=True)
         self.offsets = np.r_[0, np.cumsum([len(p[0]) for p in self._pos])]
