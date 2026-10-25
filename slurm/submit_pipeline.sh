@@ -14,7 +14,8 @@
 #   review  : name -> review-build (resume after cluster + rare are done)
 #   atypia  : atypia probe(GPU) -> review-build (needs embed + cluster done; RARE_JOB as for relabel)
 #   all     : prep -> bench -> cluster  (SSL is submitted separately; it takes days)
-# Env: AFTER=<jobid[:jobid]> makes the phase's first job wait for those jobs; BATCH_MEM (default 64G) for
+# Env: AFTER=<jobid[:jobid]> makes the phase's first job wait for those jobs; EMBED_CPUS/EMBED_MEM (8/48G) per
+#      embed task; BATCH_TIME (24:00:00); BATCH_MEM (default 64G) for
 #      the batch step (combined embeddings, e.g. embed.name=cytofm+uni2h_fov48, need ~128G); BIG_MEM sets
 #      cluster/rare/review-build memory (defaults 128G/128G/96G; use 256G for the full cohort).
 set -euo pipefail
@@ -47,6 +48,9 @@ GPU="--partition=$GPU_PARTITION --gres=gpu:1 --requeue --signal=B:USR1@600"   # 
 GPU_TIME="${GPU_TIME:-8:00:00}"
 ACCT=${SBATCH_ACCOUNT:+--account=$SBATCH_ACCOUNT}
 CL_MEM="${BIG_MEM:-128G}"; RV_MEM="${BIG_MEM:-96G}"
+# ViT-H embedding is GPU-bound with 3 loader workers; 3-4 CPUs per task lets GPU_MAX=8 tasks fit the 32-CPU cap
+EMBED_CPUS="${EMBED_CPUS:-8}"; EMBED_MEM="${EMBED_MEM:-48G}"
+BATCH_TIME="${BATCH_TIME:-24:00:00}"     # the batch transform reads every raw embedding (~400 GB for UNI2-h at 66M cells)
 
 sub() {  # sub <dep jobid or ""> <sbatch opts...> -- <cytocluster cmd...>
   local dep="$1"; shift; local opts=()
@@ -69,12 +73,12 @@ prep() {
 bench() { sub "${1:-}" $GPU --cpus-per-task=8 --mem=64G --time=$GPU_TIME -- bench; }
 cluster() {
   local e
-  e=$(sub "${1:-}" $GPU --array="$ARRAY_GPU" --cpus-per-task=8 --mem=48G --time=$GPU_TIME -- embed)
+  e=$(sub "${1:-}" $GPU --array="$ARRAY_GPU" --cpus-per-task=$EMBED_CPUS --mem=$EMBED_MEM --time=$GPU_TIME -- embed)
   post "$e"
 }
 post() {  # everything after embedding; re-runnable on its own
   local b
-  b=$(sub "${1:-}" --cpus-per-task=8 --mem="${BATCH_MEM:-64G}" --time=4:00:00 -- batch)
+  b=$(sub "${1:-}" --cpus-per-task=8 --mem="${BATCH_MEM:-64G}" --time=$BATCH_TIME -- batch)
   recluster "$b"
 }
 recluster() {  # cluster -> rare + name -> review-build on the existing batch-corrected embeddings
@@ -83,7 +87,7 @@ recluster() {  # cluster -> rare + name -> review-build on the existing batch-co
   c=$(sub "${1:-}" --cpus-per-task=24 --mem=$CL_MEM --time=12:00:00 -- cluster)
   r=$(sub "$c" --cpus-per-task=24 --mem=$CL_MEM --time=8:00:00 -- rare)
   n=$(sub "$c" $GPU --cpus-per-task=8 --mem=64G --time=$GPU_TIME -- name)
-  a=$(sub "${1:-}" $GPU --cpus-per-task=8 --mem=96G --time=4:00:00 -- atypia)  # raw embeddings only
+  a=$(sub "${1:-}" $GPU --cpus-per-task=8 --mem=96G --time=$GPU_TIME -- atypia)  # raw embeddings only
   sub "$r:$n:$a" --cpus-per-task=16 --mem=$RV_MEM --time=6:00:00 -- review-build
 }
 relabel() {
@@ -99,7 +103,7 @@ review() {
 }
 atypiaphase() {
   local a
-  a=$(sub "${1:-}" $GPU --cpus-per-task=8 --mem=96G --time=4:00:00 -- atypia)
+  a=$(sub "${1:-}" $GPU --cpus-per-task=8 --mem=96G --time=$GPU_TIME -- atypia)
   sub "$a${RARE_JOB:+:$RARE_JOB}" --cpus-per-task=16 --mem=$RV_MEM --time=6:00:00 -- review-build
 }
 sslphase() {

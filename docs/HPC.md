@@ -70,7 +70,7 @@ Costs measured on the 10-slide pilot (3.49M objects, ~350k per slide), scaled ×
 | crops + morph | 0.9 + 0.6 CPU-h | ~280 CPU-h | ~1–2 days (8 × 4-CPU tasks) |
 | embed CytoFM (ViT-B) | 0.25 GPU-h | ~47 GPU-h | ~6 h |
 | embed UNI2-h (ViT-H, `embed.batch_size=64` on 11 GB cards) | 2.8 GPU-h (measured: 28 GPU-h / 3.49M cells on mixed cards, 19–70 cells/s) | ~530 GPU-h | ~2.5–3 days |
-| batch / cluster / rare / review-build | ~1 / 0.3 / 0.1 / 0.1 h (whole pilot) | a few hours each | — |
+| batch / cluster / rare / review-build | ~1.4 / 0.4 / 0.1 / 0.1 h (whole pilot, UNI2-h) | batch ~8–9 h (transform reads every embedding; `BATCH_TIME` default 24 h), others a few hours | — |
 
 Storage: crops ~2.1 TB more (69% of crop bytes are small objects), CytoFM embeddings ~230 GB fp16
 (UNI2-h `cls_mean` is 3072-d: ~6 KB/cell, ~400 GB), batch `Z.npy` ~34 GB. On DartFS the batch step's random
@@ -88,7 +88,9 @@ bash slurm/link_slides.sh pilot full          # reuse the 10 pilot slides (qc/de
 # Detect: 64 tasks => ~3 slides (~5-7 h) per task, inside gpu_preempt's 8 h limit
 GPU_TASKS=64 bash slurm/submit_pipeline.sh prep -o run.tag=full
 # after prep, with the encoder chosen from the pilot variant comparison:
-GPU_TASKS=64 BIG_MEM=256G BATCH_MEM=128G bash slurm/submit_pipeline.sh cluster -o run.tag=full -o embed.encoder=uni2h \
+# (AFTER=<morph job>:<labels job> queues it behind a still-running prep; 96 tasks => ~2 slides (~5-6 GPU-h) each)
+GPU_TASKS=96 EMBED_CPUS=3 EMBED_MEM=32G BIG_MEM=256G BATCH_MEM=128G \
+  bash slurm/submit_pipeline.sh cluster -o run.tag=full -o embed.encoder=uni2h \
     -o embed.fov_um=48 -o embed.name=uni2h_fov48 -o embed.batch_size=64 -o run.num_workers=3
 ```
 The pilot comparison (`cytocluster evaluate`, 658 proxy-labelled cells) chose UNI2-h at 48 µm over CytoFM:
