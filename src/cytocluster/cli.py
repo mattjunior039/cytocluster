@@ -776,7 +776,7 @@ def review_serve(config: str = ConfigOpt, overrides: list[str] = OverOpt):
     cfg, _ = _setup("review-serve", config, overrides)
     r = cfg.review
     a = create_app(str(outputs_dir(cfg, "review", "bundle")), review_db(cfg), _taxonomy_path(cfg), r.purity_accept_lower,
-                   r.purity_reject_upper, int(r.purity_sample))
+                   r.purity_reject_upper, int(r.purity_sample), dict(cfg.get("active", None) or {}))
     typer.echo(f"open http://{r.host}:{r.port}")
     uvicorn.run(a, host=r.host, port=int(r.port), log_level="warning")
 
@@ -858,6 +858,64 @@ def simulate(config: str = ConfigOpt, overrides: list[str] = OverOpt,
     d = outputs_dir(cfg, "simulate")
     res.to_csv(d / f"effort_{encoder}_{label_set}.csv", index=False)
     typer.echo(res[["method", "k", "views", "final_bacc", "final_macro_f1"]].to_string())
+
+
+@app.command("al-sim")
+def al_sim(config: str = ConfigOpt, overrides: list[str] = OverOpt,
+           oracle: str = typer.Option("proxy,l1,l2", help="comma list: proxy (expert labels), l1, l2 (cluster ids)"),
+           pool: int = typer.Option(30_000, help="cells in the l1/l2 simulation pool (L2-stratified sample)"),
+           budgets: str = "24,48,96,192,384", seeds: int = 3, folds: int = 3):
+    """Benchmark the review app's active-learning queue against random / Cluster-Margin / TypiClust->margin on
+    slide-grouped folds. Writes review/al_sim/<oracle>.csv (+ _summary.csv)."""
+    from cytocluster.morph.features import FEATURES
+    from cytocluster.review.active import pool_features, sample_pool, typicality
+    from cytocluster.review.al_sim import simulate as al_simulate
+    from cytocluster.review.al_sim import summarise
+
+    cfg, _ = _setup("al-sim", config, overrides)
+    act = cfg.get("active", None) or {}
+    cells, Z = _batch_outputs(cfg)
+    cl = pd.read_parquet(outputs_dir(cfg, "cluster") / "cells.parquet", columns=["cell_id", "l1", "l2"])
+    assert (cl.cell_id.values == cells.cell_id.values).all(), "cluster/batch outputs out of sync"
+    cells = cells[["cell_id", "slide_uid"]].assign(l1=cl.l1.astype(str).values, l2=cl.l2.astype(str).values)
+    del cl
+    n_jobs = max(1, int(os.environ.get("SLURM_CPUS_PER_TASK") or os.cpu_count() or 1))
+    out_d = outputs_dir(cfg, "review", "al_sim")
+    B = [int(b) for b in budgets.split(",")]
+    for o in [s.strip() for s in oracle.split(",") if s.strip()]:
+        if o == "proxy":
+            pp = outputs_dir(cfg, "labels") / "proxy.parquet"
+            if not pp.exists():
+                log.warning("no proxy labels (%s): skipping", pp)
+                continue
+            px = pd.read_parquet(pp, columns=["cell_id", "label"]).drop_duplicates("cell_id")
+            pos = np.flatnonzero(cells.cell_id.isin(set(px.cell_id)).to_numpy())
+            y = cells.cell_id.iloc[pos].map(dict(zip(px.cell_id, px.label))).to_numpy()
+        else:
+            pos = sample_pool(cells.l2.to_numpy(), pool, None, int(cfg.run.seed))
+            y = cells[o].iloc[pos].to_numpy()
+        sub = cells.iloc[pos].reset_index(drop=True)
+        mfiles = {u: outputs_dir(cfg, "morph") / f"{u}.parquet" for u in sub.slide_uid.unique()}
+        parts = [pd.read_parquet(f, filters=[("cell_id", "in", g.cell_id.tolist())])
+                 for u, g in sub.groupby("slide_uid") if (f := mfiles[u]).exists()]
+        morph = None
+        if parts:
+            m = pd.concat(parts).drop_duplicates("cell_id").set_index("cell_id").reindex(sub.cell_id.values)
+            morph = m[[c for c in FEATURES if c in m]].to_numpy(np.float64)
+        X = pool_features(np.asarray(Z[pos], np.float32), morph, float(act.get("morph_weight", 0.5)))
+        typ = typicality(X, int(act.get("density_k", 20)))
+        log.info("al-sim %s: %d cells, %d classes, %d slides, %d dims", o, len(X), len(set(y)), sub.slide_uid.nunique(),
+                 X.shape[1])
+        res = al_simulate(X, typ, y, sub.slide_uid.to_numpy(), B, seeds=tuple(range(seeds)), folds=folds,
+                          batch=int(act.get("batch", 24)), cold_start=int(act.get("cold_start", 40)),
+                          shares=tuple(act.get("shares", (0.5, 0.25, 0.25))),
+                          min_typ_pct=float(act.get("min_typ_pct", 10)), C=float(act.get("C", 1.0)), n_jobs=n_jobs)
+        res.to_csv(out_d / f"{o}.csv", index=False)
+        sm = summarise(res)
+        sm.to_csv(out_d / f"{o}_summary.csv", index=False)
+        typer.echo(f"== oracle {o}: {len(X)} cells, {len(set(y))} classes, rare classes/fold "
+                   f"{res.n_rare_classes.iloc[0] if len(res) else 0}")
+        typer.echo(sm.to_string(index=False))
 
 
 if __name__ == "__main__":

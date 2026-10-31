@@ -27,6 +27,10 @@
   table.kv td { padding:1px 10px 1px 0; } .mut { color:var(--mut); }
   #toast { position:fixed; bottom:12px; right:12px; background:#111; color:#fff; padding:8px 12px; border-radius:6px; display:none; }
   .tabs button.on { background:#222; color:#fff; }
+  .card { width:156px; margin:0; font-size:11px; color:var(--mut); }
+  .card img { display:block; }
+  .grid img.sel { border-color:var(--acc); }
+  .why { color:var(--fg); font-weight:600; } .counts td { padding:0 8px 0 0; font-size:12px; }
   #side { flex:0 0 auto; max-width:40vw; min-width:220px; } #main { min-width:0; }
   @media (max-width: 800px) {
     body { flex-direction:column; }
@@ -39,7 +43,7 @@
 <div id="side">
   <header>
     <div class="row"><b>CytoCluster</b>
-      <span class="tabs"><button id="t-l1" class="on" onclick="setLevel('l1')">L1</button><button id="t-l2" onclick="setLevel('l2')">L2</button><button id="t-rare" onclick="showRare()" title="unsupervised outliers + top atypia-probe cells per slide">Candidates</button></span>
+      <span class="tabs"><button id="t-l1" class="on" onclick="setLevel('l1')">L1</button><button id="t-l2" onclick="setLevel('l2')">L2</button><button id="t-rare" onclick="showRare()" title="unsupervised outliers + top atypia-probe cells per slide">Candidates</button><button id="t-al" onclick="showAL()" title="active learning: the cells whose labels would teach the model most">Label next</button></span>
     </div>
     <div class="row" style="margin-top:6px">Reviewer <input id="who" size="10" placeholder="initials"></div>
     <div id="prog" class="mut" style="margin-top:6px"></div>
@@ -61,7 +65,8 @@ const img = (id, cls='') => `<img src="/img/${encodeURIComponent(id)}.jpg" data-
 
 async function loadTaxonomy(){ taxonomy = (await api('/api/taxonomy')).classes; }
 async function progress(){ const p = await api('/api/progress'); $('#prog').textContent = `accepted L1 ${p.accepted.l1||0}/${p.clusters.l1||0} · L2 ${p.accepted.l2||0}/${p.clusters.l2||0} · cells covered ${p.cells_in_accepted_l2.toLocaleString()}`; }
-function setLevel(l){ level=l; for (const t of ['l1','l2','rare']) $('#t-'+t).classList.toggle('on', t===l); loadList(); }
+const TABS = ['l1','l2','rare','al'];
+function setLevel(l){ level=l; for (const t of TABS) $('#t-'+t).classList.toggle('on', t===l); loadList(); }
 async function loadList(){
   const cs = await api('/api/clusters?level='+level);
   $('#list').innerHTML = cs.map(c => `<div class="cl ${current===c.cluster?'sel':''}" onclick="openCluster('${esc(c.cluster)}')">
@@ -119,17 +124,66 @@ async function setLabel(status){
 }
 async function addClass(){ const v=$('#newcls').value.trim(); if(!v) return; await post('/api/taxonomy',{id:v}); await loadTaxonomy(); openCluster(current); }
 async function flagMerge(t){ await post(`/api/cluster/${encodeURIComponent(current)}/flag`, {kind:'merge', target:t}); toast('merge flagged'); }
+function selectable(sel, cls='off'){ off = new Set(); $(sel).querySelectorAll('img').forEach(i => i.onclick = () => { const id=i.dataset.id; off.has(id)?off.delete(id):off.add(id); i.classList.toggle(cls); }); }
+async function labelCells(ids, label, context){ for (const id of ids) await post(`/api/cell/${encodeURIComponent(id)}/label`, {label, context}); }
+let showHidden = false;
 async function showRare(){
-  level='rare'; for (const t of ['l1','l2','rare']) $('#t-'+t).classList.toggle('on', t==='rare');
-  const r = await api('/api/rare?n=120');
+  level='rare'; for (const t of TABS) $('#t-'+t).classList.toggle('on', t==='rare');
+  const r = await api(`/api/rare?n=120&show_hidden=${showHidden}`);
   const opts = taxonomy.map(t => `<option>${esc(t.id)}</option>`).join('');
-  $('#list').innerHTML = `<div class="cl mut">${r.total} unreviewed candidates (outliers + atypia)</div>`;
-  $('#main').innerHTML = `<h2>Rare-cell candidates</h2><p class="mut">Click a cell to select, choose a label, apply. Ranked by outlier score within its cluster.</p>
-    <div class="row"><select id="rlab">${opts}</select><button class="primary" onclick="labelRare()">Apply to selected</button></div>
+  $('#list').innerHTML = `<div class="cl mut">${r.total} unreviewed candidates (outliers + atypia)${r.hidden?`<br>${r.hidden} artifact look-alikes ${showHidden?'shown':'hidden'}`:''}</div>`;
+  $('#main').innerHTML = `<h2>Rare-cell candidates</h2><p class="mut">Click cells to select, then label them. Marking a cell as <b>Artifact</b> also hides the candidates that look like it (bubbles, edges, debris).</p>
+    <div class="row"><select id="rlab">${opts}</select><button class="primary" onclick="labelRare()">Apply to selected</button>
+      <button onclick="labelRare('debris_artifact')">Artifact</button>
+      <label class="mut"><input type="checkbox" ${showHidden?'checked':''} onchange="showHidden=this.checked; showRare()"> show hidden look-alikes</label></div>
     <div class="grid" id="rare">${r.cells.map(c => img(c.cell_id)).join('')}</div>`;
-  off = new Set(); $('#rare').querySelectorAll('img').forEach(i => i.onclick = () => { const id=i.dataset.id; off.has(id)?off.delete(id):off.add(id); i.classList.toggle('off'); });
+  selectable('#rare');
 }
-async function labelRare(){ const l=$('#rlab').value; for (const id of off) await post(`/api/cell/${encodeURIComponent(id)}/label`, {label:l, context:'rare'}); toast(`labelled ${off.size}`); showRare(); }
+async function labelRare(l){ l = l || $('#rlab').value; const n = off.size; await labelCells(off, l, 'rare'); toast(`labelled ${n} as ${l}`); showRare(); }
+
+// ---- active learning ("Label next")
+let alCells = [];
+const pct = v => v==null ? '' : (v*100).toFixed(0)+'%';
+async function alStatus(){
+  const s = await api('/api/al/status'); if (!s.pool) return;
+  const cv = s.cv && s.cv.balanced_accuracy!=null ? `<br>probe CV balanced accuracy <b>${pct(s.cv.balanced_accuracy)}</b> (${s.cv.classes} classes, ${s.cv.n} cells)` : '';
+  const rows = Object.entries(s.counts).sort((a,b)=>b[1]-a[1]).map(([k,v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join('');
+  $('#list').innerHTML = `<div class="cl"><b>${s.mode==='model'?'Model-guided':'Cold start'}</b> · ${s.answered} answered · pool ${s.pool.toLocaleString()}
+    <div class="meta">${s.mode==='model'?'mix of uncertain cells, possible rare-class cells and unexplored phenotypes':`showing typical cells of unlabelled phenotypes until ${s.cold_start} labels`}${cv}</div></div>
+    <div class="cl"><table class="counts">${rows||'<tr><td class="mut">no labels yet</td></tr>'}</table></div>`;
+}
+async function showAL(){
+  level='al'; for (const t of TABS) $('#t-'+t).classList.toggle('on', t==='al');
+  const r = await api('/api/al/next').catch(e => ({error: e.message}));
+  if (r.error) { $('#main').innerHTML = `<p class="mut">${esc(r.error)}</p>`; return; }
+  alCells = r.cells; alStatus();
+  const opts = taxonomy.map(t => `<option>${esc(t.id)}</option>`).join('');
+  const cap = c => `<span class="why">${esc(c.reason)}</span>${c.pred?`<br>model: ${esc(c.pred)} ${pct(c.p_pred)}`:''}<br>${c.cell_area_um2!=null?`${(+c.cell_area_um2).toFixed(0)} µm²`:''}${c.nc_ratio!=null?` · N:C ${(+c.nc_ratio).toFixed(2)}`:''} · ${esc(c.l2||'')}`;
+  $('#main').innerHTML = `<h2>Label next</h2><p class="mut">Cells chosen because their labels teach the model most. Select cells (blue), then label them; the next batch loads when this one is done. <b>Unsure</b> removes a cell from the queue without teaching the model.</p>
+    <div class="row"><select id="allab">${opts}</select><button class="primary" onclick="alApply()">Apply to selected</button>
+      <button onclick="alAgree()" title="label each selected cell (all cells if none selected) with the model's prediction">Agree with model</button>
+      <button onclick="alApply('debris_artifact')">Artifact</button><button onclick="alApply('unsure')">Unsure</button>
+      <button onclick="alSelectAll()">Select all</button><button onclick="showAL()">Skip batch</button></div>
+    <div class="grid" id="al">${alCells.map(c => `<figure class="card">${img(c.cell_id)}${cap(c)}</figure>`).join('') || '<span class="mut">pool exhausted</span>'}</div>`;
+  selectable('#al', 'sel');
+}
+function alSelectAll(){ $('#al').querySelectorAll('img').forEach(i => { off.add(i.dataset.id); i.classList.add('sel'); }); }
+async function alDone(ids, what){
+  ids.forEach(id => { const i = $(`#al img[data-id="${CSS.escape(id)}"]`); if (i) i.parentElement.remove(); off.delete(id); });
+  toast(`${ids.length} → ${what}`);
+  if (!$('#al').querySelector('img')) showAL(); else alStatus();
+}
+async function alApply(l){
+  l = l || $('#allab').value; const ids = [...off]; if (!ids.length) return toast('select cells first');
+  await labelCells(ids, l, 'active'); alDone(ids, l);
+}
+async function alAgree(){
+  const ids = off.size ? [...off] : alCells.map(c => c.cell_id).filter(id => $(`#al img[data-id="${CSS.escape(id)}"]`));
+  const pred = Object.fromEntries(alCells.map(c => [c.cell_id, c.pred]));
+  const ok = ids.filter(id => pred[id]); if (!ok.length) return toast('no model predictions yet (cold start)');
+  for (const id of ok) await post(`/api/cell/${encodeURIComponent(id)}/label`, {label: pred[id], context: 'active-agree'});
+  alDone(ok, 'model prediction');
+}
 loadTaxonomy().then(loadList);
 </script>
 </body>

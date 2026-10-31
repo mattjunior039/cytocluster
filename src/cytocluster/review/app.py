@@ -71,11 +71,29 @@ def latest_cluster_labels(store: Store) -> pd.DataFrame:
     return df.sort_values("ts").groupby("cluster").tail(1)
 
 
+def cell_labels(store: Store, answered: bool = False) -> dict:
+    """{cell_id: label}: purity "agree" votes, overridden by individual cell labels (latest wins). With
+    ``answered=False`` the non-class answers ("unsure", "skip") are dropped."""
+    from cytocluster.review.active import NOT_TRAINING
+
+    cells = store.df("cell_label")
+    pv = store.df("purity_vote")
+    out = {}
+    if len(pv):
+        agree = pv[pv.agree == 1].sort_values("ts").groupby("cell_id").tail(1)
+        out.update(dict(zip(agree.cell_id, agree.label)))
+    if len(cells):
+        last = cells.sort_values("ts").groupby("cell_id").tail(1)
+        out.update(dict(zip(last.cell_id, last.label)))
+    return out if answered else {k: v for k, v in out.items() if v and v not in NOT_TRAINING}
+
+
 def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: float = 0.80,
-               reject_upper: float = 0.60, batch_n: int = 30):
+               reject_upper: float = 0.60, batch_n: int = 30, active: dict | None = None):
     from fastapi import Body, FastAPI, HTTPException, Request
     from fastapi.responses import FileResponse, JSONResponse, Response
 
+    from cytocluster.review.active import load_queue
     from cytocluster.store.crops import CropReader
 
     b = Path(bundle_dir)
@@ -89,6 +107,7 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
     taxonomy = yaml.safe_load(open(taxonomy_path))
     reader = CropReader(crop_index)
     store = Store(db_path)
+    queue = load_queue(b, active)
     app = FastAPI(title="CytoCluster review", docs_url=None, redoc_url=None)
 
     def reviewer(req: Request) -> str:
@@ -208,13 +227,32 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
         return {"ok": True}
 
     @app.get("/api/rare")
-    def get_rare(offset: int = 0, n: int = 60, cluster: str | None = None):
+    def get_rare(offset: int = 0, n: int = 60, cluster: str | None = None, show_hidden: bool = False):
         df = rare if cluster is None else rare[(rare.l1 == cluster) | (rare.l2 == cluster)]
         lab = store.df("cell_label")
         done = set(lab.cell_id) if len(lab) else set()
         df = df[~df.cell_id.isin(done)] if len(df) else df
+        hidden = 0
+        if len(df) and queue is not None:
+            h = queue.hide(df.cell_id, cell_labels(store))
+            hidden = int(h.sum())
+            if not show_hidden:
+                df = df[~h]
         cells = [_clean(d) for d in df.iloc[offset: offset + n].to_dict("records")] if len(df) else []
-        return {"cells": cells, "total": int(len(df))}
+        return {"cells": cells, "total": int(len(df)), "hidden": hidden}
+
+    @app.get("/api/al/next")
+    def al_next(n: int = 0, exclude: str = ""):
+        if queue is None:
+            raise HTTPException(404, "no active-learning pool in this bundle (rerun review-build)")
+        b = queue.next(cell_labels(store, answered=True), n or None, [e for e in exclude.split(",") if e])
+        return {"cells": [_clean(d) for d in b.to_dict("records")], "status": queue.status(cell_labels(store, True), cv=False)}
+
+    @app.get("/api/al/status")
+    def al_status():
+        if queue is None:
+            return {"pool": 0}
+        return queue.status(cell_labels(store, answered=True))
 
     @app.get("/img/{cell_id}.jpg")
     def img(cell_id: str, kind: str = "jpg"):
@@ -254,13 +292,4 @@ def export_labels(db_path: str) -> tuple[dict, dict]:
     store = Store(db_path)
     lab = latest_cluster_labels(store)
     cl = dict(zip(lab[lab.status == "accepted"].cluster, lab[lab.status == "accepted"].label)) if len(lab) else {}
-    cells = store.df("cell_label")
-    pv = store.df("purity_vote")
-    cell_lab = {}
-    if len(pv):
-        agree = pv[pv.agree == 1].sort_values("ts").groupby("cell_id").tail(1)
-        cell_lab.update(dict(zip(agree.cell_id, agree.label)))
-    if len(cells):
-        last = cells.sort_values("ts").groupby("cell_id").tail(1)
-        cell_lab.update(dict(zip(last.cell_id, last.label)))
-    return cl, cell_lab
+    return cl, cell_labels(store)

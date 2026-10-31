@@ -82,6 +82,9 @@ def test_full_pipeline(pipeline, monkeypatch):
     ev = json.loads((out / "cluster" / "eval.json").read_text())
     assert ev["n_cells"] == n_cells and ev["n_labelled"] == len(lab) and 0 <= ev["l2_top_slide_frac_norm"] <= 1
     assert "atypia_max_l2_enrichment" in ev and (out / "cluster" / "eval_labels.csv").exists()
+    sim = run("al-sim", "--oracle", "proxy,l2", "--pool", "200", "--budgets", "10,20", "--seeds", "1", "--folds", "2")
+    assert "hybrid" in sim and (out / "review" / "al_sim" / "proxy_summary.csv").exists()
+    assert set(pd.read_csv(out / "review" / "al_sim" / "l2.csv").strategy) >= {"random", "hybrid"}
     run("propagate")
     lab = pd.read_parquet(out / "propagate" / "labels.parquet")
     assert len(lab) == n_cells and lab.label.notna().mean() > 0.4
@@ -172,6 +175,26 @@ def _exercise_app(out, bundle):
     assert prog["accepted"].get("l1") == 1 and prog["cell_labels"] == 1
     cluster_labels, cell_labels = export_labels(str(db))
     assert cluster_labels == {cid: classes[0]} and cell_labels[rc] == "test_class"
+    # active-learning queue: cold start = typical, unlabelled, servable cells
+    assert (bundle / "al_X.npy").exists() and (bundle / "al_pool.parquet").exists()
+    nb = client.get("/api/al/next", params={"n": 6}).json()
+    ids = [c["cell_id"] for c in nb["cells"]]
+    assert len(ids) == 6 and {c["reason"] for c in nb["cells"]} == {"typical"} and nb["status"]["mode"] == "cold start"
+    assert not set(ids) & set(cell_labels) and client.get(f"/img/{ids[0]}.jpg").status_code == 200
+    for i, lab_ in zip(ids, ["unsure", "debris_artifact", "debris_artifact", "test_class", "test_class", "test_class"]):
+        client.post(f"/api/cell/{i}/label", json={"label": lab_, "context": "active"}, headers=H)
+    assert ids[0] not in export_labels(str(db))[1]                  # "unsure" is answered, not a class
+    st_al = client.get("/api/al/status").json()
+    assert st_al["counts"]["debris_artifact"] == 2 and st_al["counts"]["test_class"] == 4
+    c2 = TestClient(create_app(str(bundle), str(db), str(PACKAGE_ROOT / "configs" / "taxonomy.yaml"),
+                               active={"cold_start": 5, "batch": 8, "artifact_hide_sim": -1.0}))
+    nb2 = c2.get("/api/al/next").json()
+    assert nb2["status"]["mode"] == "model" and len(nb2["cells"]) == 8 and all(c["pred"] for c in nb2["cells"])
+    assert not set(ids) & {c["cell_id"] for c in nb2["cells"]}
+    assert c2.get("/api/al/status").json()["cv"] is not None
+    r2 = c2.get("/api/rare").json()                                   # threshold -1: every candidate looks like an artifact
+    assert r2["total"] == 0 and r2["hidden"] > 0
+    assert c2.get("/api/rare", params={"show_hidden": True}).json()["total"] == r2["hidden"]
     audit = client.app.state.store.query("SELECT reviewer FROM audit")
     assert audit and all(a["reviewer"] == "MF" for a in audit)
     assert np.isfinite(st["lower"])

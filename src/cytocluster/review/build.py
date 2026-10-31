@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from pathlib import Path
 
 import numpy as np
@@ -122,6 +123,34 @@ def candidate_list(cells: pd.DataFrame, n_rare: int, per_slide: int, Z: np.ndarr
     return df.assign(why=df.cell_id.map(why)).drop(columns="_rank").reset_index(drop=True)
 
 
+AL_SHOW = ["cell_area_um2", "nuc_area_um2", "nc_ratio", "nuc_hema_mean", "cyto_r_over_b", "nuc_count"]
+
+
+def write_al_pool(cells: pd.DataFrame, Z: np.ndarray, out: Path, act, must_ids, seed: int = 0) -> pd.DataFrame:
+    """Active-learning pool for the review app: ``al_pool.parquet`` (cell ids, clusters, typicality, a few
+    morphometrics for captions) + ``al_X.npy`` (float16 [embedding | weighted morphometrics], row-aligned)."""
+    from cytocluster.morph.features import FEATURES
+    from cytocluster.review.active import pool_features, sample_pool, typicality
+
+    must = np.flatnonzero(cells.cell_id.isin(set(must_ids)).to_numpy())
+    groups = cells.l2.astype(str).to_numpy() if "l2" in cells else np.zeros(len(cells), int)
+    pos = sample_pool(groups, int(act.get("pool_size", 200_000)), must, seed)
+    feats = [c for c in FEATURES if c in cells]
+    morph = cells[feats].iloc[pos].to_numpy(np.float64) if feats else None
+    X = pool_features(np.asarray(Z[pos], np.float32), morph, float(act.get("morph_weight", 0.5)))
+    typ = typicality(X, int(act.get("density_k", 20)))
+    meta = cells.iloc[pos][[c for c in ["cell_id", "slide_uid", "l1", "l2"] + AL_SHOW if c in cells]].reset_index(drop=True)
+    meta["typ"] = typ
+    atomic_write_parquet(meta, out / "al_pool.parquet")
+    tmp = out / "al_X.tmp.npy"
+    np.save(tmp, X.astype(np.float16))
+    os.replace(tmp, out / "al_X.npy")
+    (out / "al_pool.json").write_text(json.dumps({"n": len(pos), "zdim": int(Z.shape[1]), "morph": feats,
+                                                   "morph_weight": float(act.get("morph_weight", 0.5))}, indent=1))
+    log.info("active-learning pool: %d cells (%d required), %d dims", len(pos), len(must), X.shape[1])
+    return meta
+
+
 def build_bundle(cells: pd.DataFrame, Z: np.ndarray, out_dir: str | Path, cfg, stability: pd.DataFrame | None = None,
                  names: pd.DataFrame | None = None, pool_per_cluster: int = 600, n_rare: int | None = None) -> Path:
     """``cells`` rows align with ``Z``; must contain cell_id, slide_uid, l1, l2 and crop-index columns."""
@@ -166,6 +195,9 @@ def build_bundle(cells: pd.DataFrame, Z: np.ndarray, out_dir: str | Path, cfg, s
     if len(rare):
         log.info("review candidates: %s", rare.why.value_counts().to_dict())
     shown = set(ex.cell_id) | set(pool.cell_id) | set(rare.cell_id if len(rare) else [])
+    act = cfg.get("active", None) or {}
+    if int(act.get("pool_size", 0) or 0) > 0:
+        shown |= set(write_al_pool(cells, Z, out, act, shown, int(cfg.run.seed)).cell_id)
     cols = [c for c in CROP_COLS if c in cells]
     crop_index = cells.loc[cells.cell_id.isin(shown), cols + [c for c in ("slide_uid", "l1", "l2") if c in cells]]
     atomic_write_parquet(cards, out / "clusters.parquet")
