@@ -187,14 +187,24 @@ def _exercise_app(out, bundle):
     st_al = client.get("/api/al/status").json()
     assert st_al["counts"]["debris_artifact"] == 2 and st_al["counts"]["test_class"] == 4
     c2 = TestClient(create_app(str(bundle), str(db), str(PACKAGE_ROOT / "configs" / "taxonomy.yaml"),
-                               active={"cold_start": 5, "batch": 8, "artifact_hide_sim": -1.0}))
+                               active={"cold_start": 5, "batch": 8, "artifact_hide_sim": 1.01}))
     nb2 = c2.get("/api/al/next").json()
     assert nb2["status"]["mode"] == "model" and len(nb2["cells"]) == 8 and all(c["pred"] for c in nb2["cells"])
     assert not set(ids) & {c["cell_id"] for c in nb2["cells"]}
     assert c2.get("/api/al/status").json()["cv"] is not None
-    r2 = c2.get("/api/rare").json()                                   # threshold -1: every candidate looks like an artifact
+    c3 = TestClient(create_app(str(bundle), str(db), str(PACKAGE_ROOT / "configs" / "taxonomy.yaml"),
+                               active={"cold_start": 5, "batch": 8, "artifact_hide_sim": -1.0}))
+    r2 = c3.get("/api/rare").json()                                   # threshold -1: everything looks like an artifact
     assert r2["total"] == 0 and r2["hidden"] > 0
-    assert c2.get("/api/rare", params={"show_hidden": True}).json()["total"] == r2["hidden"]
+    assert c3.get("/api/rare", params={"show_hidden": True}).json()["total"] == r2["hidden"]
+    assert c3.get("/api/al/next").json()["cells"] == []               # ...so nothing is queued either
+    assert c3.get("/api/al/status").json()["skipped"] > 0
+    junk = l1[1]["cluster"]                                           # cluster triage removes its cells from the queue
+    assert client.get("/api/al/status").json()["skipped_clusters"] == 0
+    client.post(f"/api/cluster/{junk}/label", json={"label": "junk", "status": "junk"}, headers=H)
+    assert client.get("/api/al/status").json()["skipped_clusters"] > 0
+    nb3 = client.get("/api/al/next", params={"n": 50}).json()["cells"]
+    assert nb3 and all(c["l1"] != junk for c in nb3)
     audit = client.app.state.store.query("SELECT reviewer FROM audit")
     assert audit and all(a["reviewer"] == "MF" for a in audit)
     assert np.isfinite(st["lower"])

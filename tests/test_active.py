@@ -115,6 +115,39 @@ def test_artifact_mask_and_probe_cv(blobs):
     assert al.probe_cv(X[:4], ["a", "a", "a", "b"]) is None
 
 
+def test_queue_triage(blobs):
+    X, y = blobs
+    X = l2norm(X)
+    l1 = np.where(y < 2, "A", "B")
+    meta = pd.DataFrame({"cell_id": [f"c{i}" for i in range(len(y))], "l1": l1,
+                         "l2": [f"{a}.{v}" for a, v in zip(l1, y)], "typ": al.typicality(X, 10)})
+    q = al.Queue(meta, X, X.shape[1], {"batch": 40, "cold_start": 1000, "artifact_hide_sim": 0.6})
+    assert q.skip_labels == (al.ARTIFACT, "rbc")
+    grp = lambda b: set(y[q.pos[b.cell_id].to_numpy()])  # noqa: E731
+    assert grp(q.next({}, junk={"A"})) == {2, 3}                      # junk L1 drops both of its L2s
+    assert grp(q.next({}, junk={"A"}, keep={"A.1"})) == {1, 2, 3}     # ...unless an L2 has a real label
+    assert grp(q.next({}, junk={"B.2"})) == {0, 1, 3}
+    st = q.status({}, junk={"A"})
+    assert st["skipped"] == st["skipped_clusters"] == 300
+    labs = {f"c{i}": "rbc" for i in np.flatnonzero(y == 3)[:2]}       # RBC look-alikes leave the queue
+    assert grp(q.next(labs)) == {0, 1, 2}
+    st = q.status(labs)
+    assert st["skipped_clusters"] == 0 and 140 <= st["skipped"] <= 148
+    cand = [f"c{i}" for i in range(len(y))]
+    h = q.hide(cand, labs)                                            # Candidates: look-alikes only, never clusters
+    assert h[y == 3].mean() > 0.9 and h[y != 3].mean() < 0.05
+    assert not q.hide(cand, {}).any() and not q.hide(["nope"], labs).any()
+    # model phase: rbc is never a "maybe" target either
+    rng = np.random.default_rng(0)
+    rows = np.concatenate([rng.choice(np.flatnonzero(y == c), k, replace=False) for c, k in
+                           [(0, 30), (1, 30), (2, 3), (3, 3)]])
+    labs = {f"c{i}": ("rbc" if y[i] == 3 else f"k{y[i]}") for i in rows}
+    q2 = al.Queue(meta, X, X.shape[1], {"batch": 12, "cold_start": 20, "artifact_hide_sim": 0.6})
+    b = q2.next(labs)
+    assert len(b) == 12 and not b.reason.str.startswith("maybe rbc").any() and 3 not in grp(b)
+    assert b.reason.str.startswith("maybe k2").sum() == 3
+
+
 def test_al_sim(blobs):
     from cytocluster.review.al_sim import STRATEGIES, rare_classes, simulate, summarise
 

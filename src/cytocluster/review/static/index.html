@@ -149,7 +149,8 @@ async function alStatus(){
   const cv = s.cv && s.cv.balanced_accuracy!=null ? `<br>probe CV balanced accuracy <b>${pct(s.cv.balanced_accuracy)}</b> (${s.cv.classes} classes, ${s.cv.n} cells)` : '';
   const rows = Object.entries(s.counts).sort((a,b)=>b[1]-a[1]).map(([k,v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join('');
   $('#list').innerHTML = `<div class="cl"><b>${s.mode==='model'?'Model-guided':'Cold start'}</b> · ${s.answered} answered · pool ${s.pool.toLocaleString()}
-    <div class="meta">${s.mode==='model'?'mix of uncertain cells, possible rare-class cells and unexplored phenotypes':`showing typical cells of unlabelled phenotypes until ${s.cold_start} labels`}${cv}</div></div>
+    <div class="meta">${s.mode==='model'?'mix of uncertain cells, possible rare-class cells and unexplored phenotypes':`showing typical cells of unlabelled phenotypes until ${s.cold_start} labels`}${cv}
+    <br>${s.skipped ? `${s.skipped.toLocaleString()} non-diagnostic pool cells skipped (${(s.skipped_clusters||0).toLocaleString()} in junk clusters, the rest RBC/artifact look-alikes)` : 'tip: triage the L1/L2 tabs first (Debris/artifact, or label a cluster rbc) so this queue skips that material'}</div></div>
     <div class="cl"><table class="counts">${rows||'<tr><td class="mut">no labels yet</td></tr>'}</table></div>`;
 }
 async function showAL(){

@@ -18,6 +18,10 @@ Strategy (budget-aware hybrid):
         labelled or chosen cell, to surface phenotypes nobody has labelled yet.
     Cells in the sparsest ``min_typ_pct`` % of the pool (isolated debris, scanner junk) are not used for the
     uncertain and unexplored picks.
+  * Non-diagnostic material is never queued (``Queue``): pool cells of clusters the reviewer marked as junk or
+    labelled with a ``skip_labels`` class (RBC, debris/artifact), cells within cosine ``artifact_hide_sim`` of
+    any cell labelled with such a class, and, once the probe knows those classes, cells it puts there with
+    P >= ``artifact_hide_p``. Triage clusters first; the queue then spends labels on real cell phenotypes.
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ import pandas as pd
 from cytocluster.utils.common import l2norm
 
 ARTIFACT = "debris_artifact"
+SKIP_LABELS = (ARTIFACT, "rbc")  # non-diagnostic classes: labelled, but their look-alikes are not queued
 NOT_TRAINING = {"unsure", "skip"}  # answered (never re-queued) but not a class
 
 
@@ -191,7 +196,7 @@ def _kcenter(Xc: np.ndarray, centers: np.ndarray, k: int) -> np.ndarray:
 
 def select_batch(X: np.ndarray, typ: np.ndarray, labels, n: int, *, seed: int = 0, cold_start: int = 40,
                  shares: tuple[float, float, float] = (0.5, 0.25, 0.25), min_typ_pct: float = 10.0,
-                 artifact: str = ARTIFACT, exclude: np.ndarray | None = None, C: float = 1.0,
+                 artifact: str | tuple | set = ARTIFACT, exclude: np.ndarray | None = None, C: float = 1.0,
                  explore_max: int = 20_000, probe: Probe | None = None) -> pd.DataFrame:
     """Next ``n`` cells to label. ``labels``: per row a class id, or None/"" when unlabelled (labels in
     ``NOT_TRAINING`` are answered but not used for training). ``shares`` = (uncertain, rare-class, unexplored).
@@ -220,7 +225,7 @@ def select_batch(X: np.ndarray, typ: np.ndarray, labels, n: int, *, seed: int = 
     used = np.zeros(len(cand), bool)
     rows: list[tuple[int, str]] = []
 
-    real = counts.drop(labels=[artifact], errors="ignore")
+    real = counts.drop(labels=[artifact] if isinstance(artifact, str) else list(artifact), errors="ignore")
     minority = [c for c in real.index if real[c] < 0.5 * real.max()] if len(real) > 1 else []
     n_unc, n_rare = int(round(n * shares[0])), int(round(n * shares[1]))
     if not minority:
@@ -289,10 +294,12 @@ class Queue:
         self.min_typ_pct = float(p.get("min_typ_pct", 10))
         self.C = float(p.get("C", 1.0))
         self.artifact = str(p.get("artifact_label", ARTIFACT))
+        self.skip_labels = tuple(dict.fromkeys([self.artifact, *map(str, p.get("skip_labels", SKIP_LABELS))]))
         self.hide_sim = float(p.get("artifact_hide_sim", 0.55))
         self.hide_p = float(p.get("artifact_hide_p", 0.5))
-        self.hide_p_min = int(p.get("artifact_probe_min", 10))  # artifact labels needed before P(artifact) is used
+        self.hide_p_min = int(p.get("artifact_probe_min", 10))  # skip-class labels needed before P(skip) is used
         self._key, self._probe, self._cv = None, None, None
+        self._skip_key, self._skip = None, None
 
     def labels(self, cell_labels: dict) -> np.ndarray:
         lab = np.full(len(self.meta), None, object)
@@ -316,44 +323,65 @@ class Queue:
             self._probe = Probe(self.X[tr], lab[tr].astype(str), self.C) if ok else None
         return self._probe
 
-    def next(self, cell_labels: dict, n: int | None = None, exclude=()) -> pd.DataFrame:
+    def lookalike(self, lab: np.ndarray, rows: np.ndarray) -> np.ndarray:
+        """Pool ``rows`` that resemble non-diagnostic material: cosine >= ``hide_sim`` to a cell labelled with a
+        skip class or, once >= ``hide_p_min`` such labels exist, P(any skip class) >= ``hide_p``."""
+        sk = np.flatnonzero(pd.Series(lab, dtype=object).isin(self.skip_labels).to_numpy())
+        pr, p_skip = self.probe(lab), None
+        if pr is not None and len(sk) >= self.hide_p_min:
+            ci = [i for i, c in enumerate(pr.classes) if c in self.skip_labels]
+            if ci:
+                p_skip = pr.proba(self.X[rows])[:, ci].sum(1)
+        return artifact_mask(self.Zn[rows], self.Zn[sk], self.hide_sim, p_skip, self.hide_p)
+
+    def cluster_mask(self, junk=(), keep=()) -> np.ndarray:
+        """Pool cells in junk clusters: L2 marked junk, or L1 marked junk unless the L2 has its own real label."""
+        junk, keep = {str(c) for c in junk}, {str(c) for c in keep}
+        l2 = self.meta.l2.astype(str)
+        return (l2.isin(junk) | (self.meta.l1.astype(str).isin(junk) & ~l2.isin(keep))).to_numpy()
+
+    def skipped(self, lab: np.ndarray, junk=(), keep=()) -> np.ndarray:
+        """Pool cells never queued (junk clusters + look-alikes); cached until labels or cluster triage change."""
+        nz = np.flatnonzero(pd.notna(lab))
+        key = hash((tuple(nz), tuple(lab[nz]), frozenset(map(str, junk)), frozenset(map(str, keep))))
+        if key != self._skip_key:
+            self._skip_key = key
+            self._skip = self.cluster_mask(junk, keep) | self.lookalike(lab, np.arange(len(lab)))
+        return self._skip
+
+    def next(self, cell_labels: dict, n: int | None = None, exclude=(), junk=(), keep=()) -> pd.DataFrame:
         lab = self.labels(cell_labels)
-        excl = np.zeros(len(lab), bool)
+        excl = self.skipped(lab, junk, keep).copy()
         ex = pd.Index([str(c) for c in exclude])
         excl[self.pos[ex[ex.isin(self.pos.index)]].to_numpy()] = True
         n_lab = int(pd.Series(lab).notna().sum())
         b = select_batch(self.X, self.typ, lab, n or self.batch, seed=n_lab, cold_start=self.cold_start,
-                         shares=self.shares, min_typ_pct=self.min_typ_pct, artifact=self.artifact, exclude=excl,
+                         shares=self.shares, min_typ_pct=self.min_typ_pct, artifact=self.skip_labels, exclude=excl,
                          C=self.C, probe=self.probe(lab))
         return pd.concat([self.meta.iloc[b.idx.to_numpy()].reset_index(drop=True),
                           b.drop(columns="idx").reset_index(drop=True)], axis=1)
 
-    def status(self, cell_labels: dict, cv: bool = True) -> dict:
+    def status(self, cell_labels: dict, cv: bool = True, junk=(), keep=()) -> dict:
         lab = self.labels(cell_labels)
         tr = self._train_mask(lab)
         pr = self.probe(lab)
         if cv and pr is not None and self._cv is None:
             self._cv = probe_cv(self.X[tr], lab[tr], self.C) or {}
-        return {"pool": len(lab), "answered": int(pd.Series(lab).notna().sum()), "training": int(tr.sum()),
+        free = pd.isna(lab)
+        return {"pool": len(lab), "answered": int((~free).sum()), "training": int(tr.sum()),
                 "counts": pd.Series(lab[tr]).value_counts().to_dict(),
                 "mode": "model" if pr is not None else "cold start", "cold_start": self.cold_start,
-                "cv": self._cv or None}
+                "skipped_clusters": int((self.cluster_mask(junk, keep) & free).sum()),
+                "skipped": int((self.skipped(lab, junk, keep) & free).sum()), "cv": self._cv or None}
 
     def hide(self, cell_ids, cell_labels: dict) -> np.ndarray:
-        """Artifact look-alikes among ``cell_ids`` (False for cells outside the pool)."""
+        """Non-diagnostic look-alikes among ``cell_ids`` (False for cells outside the pool). Cluster triage is
+        deliberately not applied here: an outlier of a junk cluster is exactly what the Candidates tab is for."""
         ids = pd.Index([str(c) for c in cell_ids])
         inp = ids.isin(self.pos.index)
         out = np.zeros(len(ids), bool)
-        if not inp.any():
-            return out
-        lab = self.labels(cell_labels)
-        art = np.flatnonzero(lab == self.artifact)
-        cpos = self.pos[ids[inp]].to_numpy()
-        pr = self.probe(lab)
-        p_art = None
-        if pr is not None and self.artifact in pr.classes and len(art) >= self.hide_p_min:
-            p_art = pr.proba(self.X[cpos])[:, int(np.flatnonzero(pr.classes == self.artifact)[0])]
-        out[inp] = artifact_mask(self.Zn[cpos], self.Zn[art], self.hide_sim, p_art, self.hide_p)
+        if inp.any():
+            out[inp] = self.lookalike(self.labels(cell_labels), self.pos[ids[inp]].to_numpy())
         return out
 
 

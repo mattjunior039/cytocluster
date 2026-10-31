@@ -113,6 +113,17 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
     def reviewer(req: Request) -> str:
         return req.headers.get("X-Reviewer") or req.query_params.get("reviewer") or os.environ.get("USER", "unknown")
 
+    def triage() -> dict:
+        """Cluster-level triage for the queue: ``junk`` clusters (status junk, or labelled with a skip class) and
+        ``keep`` clusters (a real class label), so a real L2 inside a junk L1 stays in the queue."""
+        lab = latest_cluster_labels(store)
+        if lab.empty or queue is None:
+            return {"junk": set(), "keep": set()}
+        skip = lab.label.isin(queue.skip_labels) & ~lab.status.isin(["mixed", "skip"])
+        junk = (lab.status == "junk") | skip
+        keep = lab.label.notna() & ~junk & lab.status.isin(["proposed", "accepted"])
+        return {"junk": set(lab.cluster[junk].astype(str)), "keep": set(lab.cluster[keep].astype(str))}
+
     def _clean(d: dict) -> dict:
         return {k: (None if (isinstance(v, float) and v != v) else v) for k, v in d.items()}
 
@@ -245,14 +256,15 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
     def al_next(n: int = 0, exclude: str = ""):
         if queue is None:
             raise HTTPException(404, "no active-learning pool in this bundle (rerun review-build)")
-        b = queue.next(cell_labels(store, answered=True), n or None, [e for e in exclude.split(",") if e])
-        return {"cells": [_clean(d) for d in b.to_dict("records")], "status": queue.status(cell_labels(store, True), cv=False)}
+        labs, tri = cell_labels(store, answered=True), triage()
+        b = queue.next(labs, n or None, [e for e in exclude.split(",") if e], **tri)
+        return {"cells": [_clean(d) for d in b.to_dict("records")], "status": queue.status(labs, cv=False, **tri)}
 
     @app.get("/api/al/status")
     def al_status():
         if queue is None:
             return {"pool": 0}
-        return queue.status(cell_labels(store, answered=True))
+        return queue.status(cell_labels(store, answered=True), **triage())
 
     @app.get("/img/{cell_id}.jpg")
     def img(cell_id: str, kind: str = "jpg"):

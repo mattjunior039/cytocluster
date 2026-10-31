@@ -199,11 +199,14 @@ active:                       # "Label next" queue in the review app (src/cytocl
   min_typ_pct: 10             # uncertain + unexplored picks skip the sparsest 10% (isolated junk)
   C: 1.0                      # logistic probe regularisation
   artifact_label: debris_artifact
-  artifact_hide_sim: 0.55     # Candidates tab hides cells with cosine >= 0.55 to a cell labelled as artifact
+  artifact_hide_sim: 0.55     # cells with cosine >= 0.55 to a cell labelled with a skip class are hidden on the
+                              # Candidates tab and never queued
                               # (calibrated on the full cohort: bubbles/edges/debris neighbours sit at 0.55-0.66,
                               # real cells below ~0.52)
-  artifact_hide_p: 0.5        # ...and, once artifact_probe_min artifacts are labelled, cells with P(artifact) >= this
+  artifact_hide_p: 0.5        # ...and, once artifact_probe_min skip-class labels exist, cells with P(skip classes) >= this
   artifact_probe_min: 10
+  skip_labels: [debris_artifact, rbc]  # non-diagnostic classes: never queued, nor are their look-alikes or clusters
+                              # marked Debris/artifact (junk) or labelled with one of these in the L1/L2 tabs
 
 propagate:
   knn: 15
