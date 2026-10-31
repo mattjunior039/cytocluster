@@ -743,6 +743,8 @@ def _review_cells(cfg) -> tuple[pd.DataFrame, np.ndarray]:
     man = _manifest(cfg)
     if "slide_status" in man:
         df["slide_status"] = df.slide_uid.map(dict(zip(man.slide_uid, man.slide_status))).fillna("unknown")
+    if "mpp" in man and "mpp" not in df:  # level-0 um/px: candidate de-duplication works in um
+        df["mpp"] = df.slide_uid.map(dict(zip(man.slide_uid, man.mpp)))
     assert (df.cell_id.values == cells.cell_id.values).all()
     return df, load_l2norm(Z)
 

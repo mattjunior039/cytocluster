@@ -181,6 +181,13 @@ review:
   purity_accept_lower: 0.80   # accept cluster label if Wilson 95% lower bound >= 0.80 (i.e. >=29/30 agree)
   purity_reject_upper: 0.60   # propose split if upper bound < 0.60; otherwise sample another batch
   db: null                    # default: <outputs>/review/review.sqlite (per variant)
+  n_rare: 2000                # outlier quota of the individual-cell candidate list (+ atypia.top_per_slide per slide)
+  candidates:                 # candidate-list clean-up (review-build)
+    oversample: 4             # each source draws 4x its quota, then filters/de-duplicates back down
+    dedupe_um: 48             # drop a candidate within 48 um (one crop FOV) of a better-ranked one on the same slide
+    min_lum_p95: 100          # drop outliers whose crop has no bright glass (95th pct grey < 100: vignetting/dark tiles)
+    diversity_groups: 200     # outliers taken round-robin over 200 k-means groups of the embedding (0 = rank order)
+    io_workers: 8             # threads reading crops for the brightness check
 
 propagate:
   knn: 15

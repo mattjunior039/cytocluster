@@ -324,6 +324,41 @@ def test_candidate_list():
     assert set(c[c.why == "atypia"].slide_uid) == {"a", "b"}
 
 
+
+def test_candidate_cleanup(tmp_path):
+    from cytocluster.review.build import candidate_list, crop_lum_p95, diverse_order, spatial_dedupe
+    from cytocluster.store.crops import ShardWriter, _encode
+
+    # spatial: c1 is 10 um from better-ranked c0 (same slide) -> dropped; c2 is on another slide -> kept
+    d = pd.DataFrame({"cell_id": ["c0", "c1", "c2", "c3"], "slide_uid": list("aaba"), "cx": [0, 40, 40, 1000],
+                      "cy": 0, "mpp": 0.25})
+    assert list(spatial_dedupe(d, 48).cell_id) == ["c0", "c2", "c3"]
+    assert len(spatial_dedupe(d, 0)) == 4 and len(spatial_dedupe(d.drop(columns="mpp"), 48)) == 4
+    # diversity: 30 near-identical "bubbles" ranked first must not crowd out the other look
+    rng = np.random.default_rng(0)
+    Z = np.vstack([rng.normal(0, .01, (30, 4)) + [5, 0, 0, 0], rng.normal(0, .01, (10, 4)) + [0, 5, 0, 0]])
+    o = diverse_order(Z, 2)
+    assert sorted(o) == list(range(40)) and {o[0], o[1]} == {0, 30} and (np.diff(o[:10][o[:10] >= 30]) > 0).all()
+    assert (diverse_order(Z, 0) == np.arange(40)).all()
+    # brightness: a dark crop is measured < 100, a glass-background crop > 200
+    w = ShardWriter(tmp_path, "S", 1)
+    for k, v in (("dark", 40), ("bright", 230)):
+        w.add(k, {"jpg": _encode(np.full((32, 32, 3), v, np.uint8), "jpg")})
+    idx = w.close().assign(shard_dir=str(tmp_path))
+    lum = crop_lum_p95(idx, workers=2)
+    assert lum[0] < 100 < 200 < lum[1]
+    # end to end: dark outlier and the duplicate are cleaned, quota refilled from the oversampled pool
+    n = 6
+    cells = pd.DataFrame({"cell_id": ["dark", "bright"] + [f"x{i}" for i in range(n)],
+                          "slide_uid": "a", "l1": "C00", "l2": "C00.00", "rare_score": np.arange(n + 2)[::-1] + 1.0,
+                          "cx": [0, 10000] + [10000 + 10 * (i == 0) + 1000 * (i + 1) * (i > 0) for i in range(n)],
+                          "cy": 0.0, "mpp": 0.25})
+    sh = pd.DataFrame([{"shard": None, "shard_dir": None, "off_jpg": None, "len_jpg": None}] * n)
+    cells = cells.join(pd.concat([idx.drop(columns="cell_id"), sh], ignore_index=True))
+    c = candidate_list(cells, n_rare=3, per_slide=0, oversample=3, dedupe_um=48, min_lum_p95=100)
+    assert list(c.cell_id) == ["bright", "x1", "x2"] and c.why.eq("outlier").all()
+
+
 def test_combined_embeddings(tmp_path):
     from cytocluster.cli import _load_slide_embeddings
     from cytocluster.config import load_config, outputs_dir

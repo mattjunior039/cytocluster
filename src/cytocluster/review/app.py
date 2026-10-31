@@ -213,7 +213,8 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
         lab = store.df("cell_label")
         done = set(lab.cell_id) if len(lab) else set()
         df = df[~df.cell_id.isin(done)] if len(df) else df
-        return {"cells": df.iloc[offset: offset + n].to_dict("records") if len(df) else [], "total": int(len(df))}
+        cells = [_clean(d) for d in df.iloc[offset: offset + n].to_dict("records")] if len(df) else []
+        return {"cells": cells, "total": int(len(df))}
 
     @app.get("/img/{cell_id}.jpg")
     def img(cell_id: str, kind: str = "jpg"):
