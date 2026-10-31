@@ -101,14 +101,25 @@ def simulate(X, typ, y, groups, budgets, strategies=STRATEGIES, seeds=(0, 1, 2),
         out = run_one(X, typ, y, tr, te, s, budgets, batch, seed, cold_start, shares, min_typ_pct, C, rare[f])
         return out.assign(fold=f, n_rare_classes=len(rare[f]), n_classes=len(np.unique(y[tr])))
 
-    res = Parallel(n_jobs=n_jobs)(delayed(job)(s, seed, f) for s in strategies for seed in seeds for f in range(folds))
+    def ceiling(f):
+        tr, te = splits[f]
+        ba, f1 = evaluate(X[tr], y[tr], X[te], y[te], C)
+        got = pd.Series(y[tr])
+        return pd.DataFrame([{"strategy": "all_labels", "seed": 0, "n": len(tr), "balanced_accuracy": ba,
+                              "macro_f1": f1, "classes_found": int(got.nunique()),
+                              "rare_found": int(len(set(got) & rare[f])), "rare_labels": int(got.isin(rare[f]).sum()),
+                              "fold": f, "n_rare_classes": len(rare[f]), "n_classes": int(got.nunique())}])
+
+    res = Parallel(n_jobs=n_jobs)([delayed(job)(s, seed, f) for s in strategies for seed in seeds for f in range(folds)]
+                                  + [delayed(ceiling)(f) for f in range(folds)])
     return pd.concat(res, ignore_index=True)
 
 
 def summarise(res: pd.DataFrame) -> pd.DataFrame:
     """Mean (and std over seed x fold) per strategy and budget."""
     m = ["balanced_accuracy", "macro_f1", "classes_found", "rare_found", "rare_labels"]
-    g = res.groupby(["strategy", "n"])
+    g = res.assign(n=res.n.where(res.strategy != "all_labels", int(res.n[res.strategy == "all_labels"].mean()))
+                   if (res.strategy == "all_labels").any() else res.n).groupby(["strategy", "n"])
     out = g[m].mean().round(3)
     out["bal_acc_sd"] = g["balanced_accuracy"].std().round(3)
     return out.reset_index()

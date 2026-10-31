@@ -126,9 +126,13 @@ def test_al_sim(blobs):
     groups = np.arange(len(y)) % 6
     typ = al.typicality(X, 10)
     res = simulate(X, typ, y, groups, [12, 36], seeds=(0,), folds=2, batch=12, cold_start=12)
-    assert set(res.strategy) == set(STRATEGIES) and len(res) == 4 * 2 * 2
+    sim = res[res.strategy != "all_labels"]
+    assert set(sim.strategy) == set(STRATEGIES) and len(sim) == 4 * 2 * 2
+    ceil = res[res.strategy == "all_labels"]
+    assert len(ceil) == 2 and (ceil.classes_found == 4).all() and (ceil.balanced_accuracy > 0.9).all()
     assert res.balanced_accuracy.between(0, 1).all() and (res.classes_found <= 4).all()
-    assert all(v == [12, 36] for v in res.groupby(["strategy", "fold"]).n.apply(list))
+    assert all(v == [12, 36] for v in sim.groupby(["strategy", "fold"]).n.apply(list))
     s = summarise(res)
     assert {"strategy", "n", "balanced_accuracy", "rare_found", "bal_acc_sd"} <= set(s.columns)
+    assert (s.strategy == "all_labels").sum() == 1
     assert s[s.n == 36].balanced_accuracy.min() > 0.8
