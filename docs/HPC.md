@@ -99,6 +99,16 @@ enrichment 25.6× vs 14.6×, lower slide leakage (0.55 vs 0.59 normalised top-sl
 Concatenating CytoFM + UNI2-h (`embed.name=cytofm+uni2h_fov48`) was worse than UNI2-h alone (L2 AMI 0.22,
 leakage 0.65) for the same atypia AUROC, so it is not used.
 
+**Full-cohort result (UNI2-h, Oct 2026).** Measured wall time: detect ~1.5 days, crops ~1.5 days (one
+1.45M-cell slide took 7 h), embed ~3 days, batch 4.8 h, cluster 1.2 h, rare 0.7 h, atypia 1.9 h.
+70.1M objects -> 13 L1 / 122 L2 clusters; 140k rare candidates; atypia probe within-slide LOSO AUROC 0.864.
+Slide leakage nearly vanished (L2 clusters from a single slide: 0.8% vs 59% in the pilot; normalised top-slide
+fraction 0.09 vs 0.55). Proxy agreement looks lower (L2 AMI 0.15 on 1,663 labelled cells), but the proxy labels
+are slide-confounded: slide identity alone gives AMI 0.315 with the label (15 slides, ~80% of a slide's labelled
+cells share one label), which matches the pilot's 0.32. On the same 658 pilot cells the full clustering gives
+L1 AMI 0.32 / L2 0.21, so the pilot's higher L2 AMI largely reflected slide identity. Treat proxy AMI as weak
+evidence; the pathologist review is the real test. CONCH names again failed validation (AUROC 0.50) and are hidden.
+
 ## 3. Review app over an SSH tunnel
 ```bash
 srun --cpus-per-task=4 --mem=32G --time=8:00:00 --pty bash   # interactive job (not the submit node)
