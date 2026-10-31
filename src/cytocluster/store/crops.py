@@ -124,16 +124,24 @@ def write_slide_crops(slide: SlideBase, cells: pd.DataFrame, out_dir: str | Path
 
 
 class CropReader:
-    """Random access to crops via the index (keeps one open handle per shard)."""
+    """Random access to crops via the index.
 
-    def __init__(self, index: pd.DataFrame):
+    Keeps at most ``max_open`` shard handles open (least recently used are closed): a cohort has >10k
+    shards, and cross-slide reads (naming, review) would otherwise exhaust the 1024 open-file limit.
+    """
+
+    def __init__(self, index: pd.DataFrame, max_open: int = 64):
         self.index = index.set_index("cell_id", drop=False) if "cell_id" in index else index
+        self.max_open = max(1, int(max_open))
         self._fh: dict[str, object] = {}
 
     def _read(self, shard_path: str, off: int, n: int) -> bytes:
-        fh = self._fh.get(shard_path)
+        fh = self._fh.pop(shard_path, None)
         if fh is None:
-            fh = self._fh[shard_path] = open(shard_path, "rb")
+            while len(self._fh) >= self.max_open:
+                self._fh.pop(next(iter(self._fh))).close()
+            fh = open(shard_path, "rb")
+        self._fh[shard_path] = fh
         fh.seek(int(off))
         return fh.read(int(n))
 
@@ -157,4 +165,4 @@ class CropReader:
         self._fh.clear()
 
     def __getstate__(self):  # picklable for DataLoader workers
-        return {"index": self.index, "_fh": {}}
+        return {"index": self.index, "max_open": self.max_open, "_fh": {}}

@@ -173,6 +173,17 @@ def test_crop_store_roundtrip(synthetic, cfg, tmp_path):
     feats = features_for_index(rd, idx.head(10), float(idx.crop_mpp.iloc[0]))
     assert list(feats.columns) == ["cell_id", *FEATURES]
     assert (feats.cell_area_um2 > 100).all() and feats.nc_ratio.between(0, 1).all()
+    # bounded handle cache: alternating shards with max_open=1 must still read correctly and keep 1 open
+    import pickle
+
+    rd1 = pickle.loads(pickle.dumps(CropReader(idx, max_open=1)))
+    a, b = idx.iloc[0], idx.iloc[-1]
+    assert rd1.max_open == 1 and a.shard != b.shard
+    for r in (a, b, a, b):
+        assert np.array_equal(rd1.get(r, "jpg"), rd.get(r, "jpg"))
+        assert len(rd1._fh) == 1
+    rd1.close()
+    rd.close()
 
 
 def test_morph_separates_types(synthetic, cfg, tmp_path):

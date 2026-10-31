@@ -25,6 +25,8 @@ mkdir -p "$TMPDIR" "$XDG_CONFIG_HOME" "$YOLO_CONFIG_DIR" "$MPLCONFIGDIR" "$CELLP
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-4}"
 export MKL_NUM_THREADS="$OMP_NUM_THREADS"
 export PYTHONUNBUFFERED=1
+# The default soft limit (1024 open files) is low for DataLoader workers sharing tensors via file descriptors
+ulimit -n "$(ulimit -Hn)" 2>/dev/null || true
 # ~/.bashrc may prepend an old Anaconda lib dir to LD_LIBRARY_PATH; it shadows system and env libraries
 # (it breaks /usr/bin/curl, for one), so drop any anaconda3/miniforge3 lib entries for our jobs.
 LD_LIBRARY_PATH="$(printf %s "${LD_LIBRARY_PATH:-}" | tr ':' '\n' | grep -vE '/(anaconda3|miniforge3)/lib/?$' | grep -v '^$' | paste -sd: - || true)"
