@@ -23,7 +23,8 @@
   3-tier slides + 469506 give exactly 16, and her QuPath projects open 5 of them from `positive WSI/`. Not
   confirmed; the grade is unknown.
 - **Working crosswalk:** benign → NILM, dysplasia → HSIL, atypical → borderline (ASC-like; includes some cells
-  I-Chuang Liao called NILM).
+  I-Chuang Liao called NILM). `configs/taxonomy.yaml` puts atypical in the ASC-US/LSIL class and dysplasia in
+  ASC-H/HSIL.
 - **Public sets:** SIPaKMeD, Herlev and RIVA, used for the encoder benchmark and offered to the atypia probe.
 
 ## Pipeline
