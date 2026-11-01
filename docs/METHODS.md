@@ -82,8 +82,10 @@
   - training LOSO within-slide AUROC 0.864 (HSIL 0.843; 0.849 without public data); gate AUROC 0.917;
   - **Honduras validation** (head only, `atypia_raw`, within-slide): HSIL vs NILM 0.998 (6 slides), SIL vs NILM
     0.920, LSIL vs NILM 0.903 (9 slides). Crop scale assumed 0.25 µm/px; whole-crop input gives the same result;
-  - the cell gate under-ranks HSIL: 38% of HSIL crops have `p_cell` < 0.5 (NILM 14%), so the gated
-    `atypia_score` drops to 0.786 HSIL vs NILM. The candidate queue uses the gated score;
+  - **cell gate:** `atypia_score = atypia_raw × clip(p_cell / t, 0, 1)`, where `t` keeps 95% of annotated cells
+    (out-of-fold; `t` = 0.036). Gated score on Honduras, within-slide: HSIL vs NILM 0.988, SIL 0.915, LSIL 0.904;
+    5% of HSIL crops fall below `t`. (The earlier multiplicative gate dropped HSIL vs NILM to 0.786.) The
+    candidate queue uses the gated score;
   - 4 L2 clusters ≥ 5× enriched hold 51% of top-atypia cells in 5.8% of all cells (max 12.9×);
   - 38% of abnormal proxy cells fall in abnormal-enriched clusters.
 - **CONCH zero-shot naming:** AUROC 0.50, so the names are hidden.
@@ -122,13 +124,13 @@
 - Conventional smears produce many debris, blood and obscured-material clusters; triage them first.
 - Proxy labels are few and slide-confounded; the 3-tier set (probe training, benchmark) is of unverified origin.
   The trusted Honduras set is small (10 slides, 66 LSIL). No slide-level diagnoses exist.
-- The atypia gate penalises HSIL (above); the candidate queue under-ranks some HSIL cells.
+- The atypia probe is trained on 10 in-house slides of unverified labels; its Honduras check covers 684 crops.
 - Single site and single preparation type.
 
 ## Future work (priority order)
 1. **Pathologist pilot** (`CYTOPATHOLOGIST.md`): debris triage, cluster purity, verification of the existing
-   labels, slide impressions, open questions. Retrain the atypia probe on verified labels; rework the cell gate
-   (threshold or compartment-based instead of a multiplier) and re-check on the Honduras crops.
+   labels, slide impressions, open questions. Retrain the atypia probe on verified labels and
+   re-check on the Honduras crops (`scripts/validate_atypia_honduras.py`).
 2. **Held-out evaluation:** 300 uniformly random cells (`review.heldout_n`) are labelled blind in the app's
    Held-out tab and are never trained on (excluded from propagation, active learning and purity pools).
    `heldout-eval` scores propagated labels against them: coverage, accuracy, balanced accuracy, inter-reviewer κ.
