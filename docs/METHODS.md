@@ -15,10 +15,15 @@
     the atypia probe (`scripts/validate_atypia_honduras.py`).
 
   Both sets are slide-confounded. 9 of the 10 Honduras slides are 3-tier slides, but only 20 of 684 crop tiles
-  contain a 3-tier polygon (random-tile baseline 27/669), so the cells are largely independent; where they overlap,
-  classes agree (HSIL tiles → dysplasia, NILM → benign). Clustering, rare-cell scoring, review and propagation use
-  neither.
-- **Working crosswalk:** benign → NILM, dysplasia → HSIL-leaning SIL, atypical → unresolved (ASC or LSIL).
+  contain a 3-tier polygon (random-tile baseline 27/669), so the cells are largely independent. Template-matching
+  those crops into the WSI gives a cell-level match for 17 cells: HSIL → dysplasia 11/12 (1 atypical);
+  NILM → benign 2, atypical 2 (the 1 LSIL match is unreliable). Clustering, rare-cell scoring, review and
+  propagation use neither.
+- **Positive slides (inferred):** I-Chuang Liao's notes list 16 positive WSIs (`cx_20260513/HANDOFF.md`); the 15
+  3-tier slides + 469506 give exactly 16, and her QuPath projects open 5 of them from `positive WSI/`. Not
+  confirmed; the grade is unknown.
+- **Working crosswalk:** benign → NILM, dysplasia → HSIL, atypical → borderline (ASC-like; includes some cells
+  I-Chuang Liao called NILM).
 - **Public sets:** SIPaKMeD, Herlev and RIVA, used for the encoder benchmark and offered to the atypia probe.
 
 ## Pipeline
