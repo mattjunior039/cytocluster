@@ -5,13 +5,19 @@
   (138/51) at 40×. There are 3 scan profiles; scanner × profile gives 5 `scan_batch` values.
 - **Slide diagnoses:** none available; every slide is `unknown`. `paths.slide_status` accepts a
   `slide_name,status` CSV if confirmed diagnoses are obtained (adds `positive_enrichment` to cluster cards).
-- **Existing labels** (unverified: annotator, criteria and provenance unknown), used only for the encoder
-  benchmark, the atypia probe and proxy evaluation:
+- **Existing labels**, used only for the encoder benchmark, the atypia probe and its validation:
   - 3-tier QuPath polygons (`Pipeline_New/data/external_links/geojson_annots`): 15 slides, 2,007 cells,
-    benign / atypical / dysplasia;
-  - curated YOLO crops ("Honduras", `Pipeline_New/clean_data_pngs`): 10 slides, 684 cells, NILM / LSIL / HSIL.
+    benign / atypical / dysplasia. From Esther Jin's 2025 intern project (`geojson_annots_positive_three_tiered`);
+    annotator and criteria unrecorded. **Unverified.** Trains the atypia probe; weighted 2× in the benchmark.
+  - "Honduras" crops (`Pipeline_New/clean_data_pngs`): 10 slides, 684 cells (NILM 378 / LSIL 66 / HSIL 240).
+    YOLO detections (1024 px tile + confidence in the filename) sorted by class; from I-Chuang Liao's
+    (cytopathologist) curated datasets (`cx_20260513/PIPELINE.md`). **Trusted.** Held out: used only to validate
+    the atypia probe (`scripts/validate_atypia_honduras.py`).
 
-  Both sets are slide-confounded. Clustering, rare-cell scoring, review and propagation do not use them.
+  Both sets are slide-confounded. 9 of the 10 Honduras slides are 3-tier slides, but only 20 of 684 crop tiles
+  contain a 3-tier polygon (random-tile baseline 27/669), so the cells are largely independent; where they overlap,
+  classes agree (HSIL tiles → dysplasia, NILM → benign). Clustering, rare-cell scoring, review and propagation use
+  neither.
 - **Working crosswalk:** benign → NILM, dysplasia → HSIL-leaning SIL, atypical → unresolved (ASC or LSIL).
 - **Public sets:** SIPaKMeD, Herlev and RIVA, used for the encoder benchmark and offered to the atypia probe.
 
@@ -69,8 +75,12 @@
 - **Proxy agreement** (1,663 labelled cells):
   - L1 AMI 0.21, purity 0.73; L2 AMI 0.15, purity 0.76.
   - Slide identity alone gives AMI 0.32 with these labels, so proxy AMI is weak evidence.
-- **Atypia** (provisional: trained and scored on the unverified labels above):
-  - probe LOSO within-slide AUROC 0.864 (HSIL 0.843; 0.849 without public data); gate AUROC 0.917;
+- **Atypia** (trained on the unverified 3-tier labels + public sets; validated on the trusted Honduras crops):
+  - training LOSO within-slide AUROC 0.864 (HSIL 0.843; 0.849 without public data); gate AUROC 0.917;
+  - **Honduras validation** (head only, `atypia_raw`, within-slide): HSIL vs NILM 0.998 (6 slides), SIL vs NILM
+    0.920, LSIL vs NILM 0.903 (9 slides). Crop scale assumed 0.25 µm/px; whole-crop input gives the same result;
+  - the cell gate under-ranks HSIL: 38% of HSIL crops have `p_cell` < 0.5 (NILM 14%), so the gated
+    `atypia_score` drops to 0.786 HSIL vs NILM. The candidate queue uses the gated score;
   - 4 L2 clusters ≥ 5× enriched hold 51% of top-atypia cells in 5.8% of all cells (max 12.9×);
   - 38% of abnormal proxy cells fall in abnormal-enriched clusters.
 - **CONCH zero-shot naming:** AUROC 0.50, so the names are hidden.
@@ -107,13 +117,15 @@
 - Large L2 clusters may be mixed, and Bethesda mapping is untested.
 - Detector recall is modest, and recall on abnormal cells specifically is unmeasured.
 - Conventional smears produce many debris, blood and obscured-material clusters; triage them first.
-- Proxy labels are few, slide-confounded and of unverified origin; the atypia score and the encoder benchmark
-  inherit this. No slide-level diagnoses exist.
+- Proxy labels are few and slide-confounded; the 3-tier set (probe training, benchmark) is of unverified origin.
+  The trusted Honduras set is small (10 slides, 66 LSIL). No slide-level diagnoses exist.
+- The atypia gate penalises HSIL (above); the candidate queue under-ranks some HSIL cells.
 - Single site and single preparation type.
 
 ## Future work (priority order)
 1. **Pathologist pilot** (`CYTOPATHOLOGIST.md`): debris triage, cluster purity, verification of the existing
-   labels, slide impressions, open questions. Retrain the atypia probe on verified labels.
+   labels, slide impressions, open questions. Retrain the atypia probe on verified labels; rework the cell gate
+   (threshold or compartment-based instead of a multiplier) and re-check on the Honduras crops.
 2. **Held-out evaluation:** about 300 uniformly random cells labelled blind and never trained on, for unbiased
    accuracy of propagated labels. This needs a small export or app mode, which is not built yet.
 3. **Measure the efficiency:** pathologist-minutes per cell covered, from the `audit` table timestamps, versus

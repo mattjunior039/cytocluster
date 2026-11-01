@@ -4,7 +4,7 @@ Filename conventions (from the Pipeline_New audit):
   RIVA_<cellcls>_<imagecls>_<i>_<j>_a#_k#.png
   SIPaKMeD_<cls>_###_cyt##.png
   Herlev_<cls words>_<id>_<train|test>.png
-  Honduras_<cls>_<slide>__tx#_ty#_cell###_c0.xx.png   (own slides; provenance of labels unclear)
+  Honduras_<cls>_<slide>__tx#_ty#_cell###_c0.xx.png   (own slides; curated by I-Chuang Liao)
 """
 
 from __future__ import annotations
