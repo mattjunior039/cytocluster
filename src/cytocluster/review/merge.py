@@ -9,7 +9,8 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-TABLES = ("cluster_label", "purity_vote", "cell_label", "flag", "audit", "custom_class", "slide_review")
+TABLES = ("cluster_label", "purity_vote", "cell_label", "flag", "audit", "custom_class", "slide_review", "heldout_cell",
+          "heldout_label")
 
 
 def merge_db(src: str | Path, dst: str | Path) -> dict[str, int]:
@@ -23,7 +24,7 @@ def merge_db(src: str | Path, dst: str | Path) -> dict[str, int]:
         con.execute("ATTACH DATABASE ? AS src", (str(src),))
         for t in TABLES:
             before = con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]  # noqa: S608 - fixed table names
-            if t == "custom_class":
+            if t in ("custom_class", "heldout_cell"):
                 con.execute(f"INSERT OR IGNORE INTO {t} SELECT * FROM src.{t}")  # noqa: S608
             else:
                 con.execute(f"INSERT INTO {t} SELECT * FROM src.{t} EXCEPT SELECT * FROM main.{t}")  # noqa: S608

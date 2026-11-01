@@ -6,7 +6,10 @@ already exist (cx_20260513 geojson: benign / ASC-US+LSIL / ASC-H+HSIL), optional
 4-class logistic probe whose extra ``background`` class is a random sample of detected objects (overwhelmingly
 RBCs, leukocytes and normal cells), so non-epithelial objects are not forced into a squamous class.
 
-``atypia_score = P(lsil) + P(hsil)``. It ranks cells for review; it is not a diagnosis.
+``atypia_raw = P(lsil) + P(hsil)``. A separate cell gate (annotated cell vs random detected object) suppresses
+blood, leukocytes and debris: ``atypia_score = atypia_raw * min(1, p_cell / t)``, where ``t`` keeps ``gate_keep`` of
+the out-of-fold abnormal annotated cells. A plain ``atypia_raw * p_cell`` under-ranked HSIL (small, dark cells look
+background-like to the gate). It ranks cells for review; it is not a diagnosis.
 
 Validation is leave-one-slide-out. Because labels are strongly confounded with slide (some slides are nearly all
 HSIL, others all benign), the headline metric is the *within-slide* AUROC (abnormal vs benign, averaged over
@@ -88,39 +91,50 @@ def loso_eval(X: np.ndarray, y: np.ndarray, groups: np.ndarray, C: float,
 class AtypiaModel:
     """``head``: benign/lsil/hsil probe on annotated cells (+ public). ``gate``: annotated-cell-like vs random detected
     object (blood, leukocytes, debris), so those cannot reach the top of the ranking.
-    ``atypia_score = (P(lsil) + P(hsil)) * P(cell-like)``."""
+    ``atypia_score = (P(lsil) + P(hsil)) * min(1, P(cell-like) / gate_thr)``; without ``gate_thr`` (older models) the
+    gate multiplies directly."""
 
-    def __init__(self, head, gate):
-        self.head, self.gate = head, gate
+    def __init__(self, head, gate, gate_thr: float | None = None):
+        self.head, self.gate, self.gate_thr = head, gate, gate_thr
 
     def score(self, X: np.ndarray) -> pd.DataFrame:
         P = self.head.predict_proba(X)
         out = pd.DataFrame({f"p_{c}": P[:, i] for i, c in enumerate(self.head.classes_)})
         out["atypia_raw"] = atypia_from_proba(P, self.head.classes_)
         out["p_cell"] = self.gate.predict_proba(X)[:, list(self.gate.classes_).index(1)] if self.gate else 1.0
-        out["atypia_score"] = out.atypia_raw * out.p_cell
+        thr = getattr(self, "gate_thr", None)
+        w = np.clip(out.p_cell / thr, 0.0, 1.0) if thr else out.p_cell
+        out["atypia_score"] = out.atypia_raw * w
         return out
 
 
-def fit_gate(X_lab: np.ndarray, X_bg: np.ndarray, groups: np.ndarray, C: float = 0.1):
-    """Annotated (any class) vs random detected objects; LOSO AUROC over annotated slides for the log."""
+def fit_gate(X_lab: np.ndarray, X_bg: np.ndarray, groups: np.ndarray, C: float = 0.1,
+             abnormal: np.ndarray | None = None, keep: float = 0.95):
+    """Annotated (any class) vs random detected objects. Returns (gate, CV AUROC, threshold): the threshold keeps
+    ``keep`` of the out-of-fold annotated cells (the ``abnormal`` ones if given), grouped by slide."""
     X = np.vstack([X_lab, X_bg])
     y = np.r_[np.ones(len(X_lab), int), np.zeros(len(X_bg), int)]
     aucs = []
+    oof = np.full(len(X_lab), np.nan)
     rng = np.random.default_rng(0)
     bg_fold = rng.integers(0, 5, len(X_bg))
     for k in range(5):  # background has no slide grouping that matches the labels; plain 5-fold for both
-        lab_fold = np.unique(groups)[k::5]
-        te = np.r_[np.isin(groups, lab_fold), bg_fold == k]
-        if te[: len(X_lab)].any():
+        lab_te = np.isin(groups, np.unique(groups)[k::5])
+        te = np.r_[lab_te, bg_fold == k]
+        if lab_te.any():
             m = _probe(C, X[~te], n_pcs=64).fit(X[~te], y[~te])
-            aucs.append(_auc(y[te], m.predict_proba(X[te])[:, 1]))
+            p = m.predict_proba(X[te])[:, 1]
+            aucs.append(_auc(y[te], p))
+            oof[lab_te] = p[: lab_te.sum()]
     gate = _probe(C, X, n_pcs=64).fit(X, y)
-    return gate, float(np.nanmean(aucs)) if aucs else np.nan
+    ref = oof[abnormal] if abnormal is not None and abnormal.any() else oof
+    thr = float(np.nanquantile(ref, 1 - keep)) if np.isfinite(ref).any() else None
+    return gate, float(np.nanmean(aucs)) if aucs else np.nan, thr
 
 
 def fit_atypia(X_lab: np.ndarray, y_lab: np.ndarray, groups: np.ndarray, X_bg: np.ndarray | None = None,
-               X_pub: np.ndarray | None = None, y_pub: np.ndarray | None = None, C_grid=(0.001, 0.01, 0.1)):
+               X_pub: np.ndarray | None = None, y_pub: np.ndarray | None = None, C_grid=(0.001, 0.01, 0.1),
+               gate_keep: float = 0.95):
     """Select C (and whether public data helps) by within-slide LOSO AUROC, refit the head on everything and fit
     the cell gate on annotated vs ``X_bg``. Returns (AtypiaModel, metrics DataFrame, out-of-fold head scores)."""
     options = {"inhouse": None}
@@ -140,12 +154,12 @@ def fit_atypia(X_lab: np.ndarray, y_lab: np.ndarray, groups: np.ndarray, X_bg: n
     extra = options[best.train]
     Xh, yh = (X_lab, y_lab) if extra is None else (np.vstack([X_lab, extra[0]]), np.concatenate([y_lab, extra[1]]))
     head = _probe(float(best.C), Xh).fit(Xh, yh)
-    gate = None
+    gate, thr = None, None
     if X_bg is not None and len(X_bg):
-        gate, gate_auc = fit_gate(X_lab, X_bg, groups)
-        res["gate_auc"] = gate_auc
-        log.info("cell gate (annotated vs random objects) CV AUROC %.3f", gate_auc)
-    return AtypiaModel(head, gate), res, oofs[(best.train, best.C)]
+        gate, gate_auc, thr = fit_gate(X_lab, X_bg, groups, abnormal=y_lab != "benign", keep=gate_keep)
+        res["gate_auc"], res["gate_thr"] = gate_auc, thr
+        log.info("cell gate (annotated vs random objects) CV AUROC %.3f, threshold %.3f", gate_auc, thr)
+    return AtypiaModel(head, gate, thr), res, oofs[(best.train, best.C)]
 
 
 def score_cells(model: AtypiaModel, X: np.ndarray, chunk: int = 200_000) -> pd.DataFrame:

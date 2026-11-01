@@ -169,6 +169,7 @@ rare:
 atypia:
   public: [herlev, sipakmed, riva]  # offered to the probe; kept only if leave-one-slide-out AUROC improves
   n_background: 6000          # slide-balanced random detected objects: negatives of the cell gate (RBCs, leukocytes...)
+  gate_keep: 0.95             # gate threshold keeps this share of out-of-fold abnormal cells; full weight above it
   C_grid: [0.0001, 0.001, 0.01, 0.1]
   top_per_slide: 50           # review: highest-atypia cells of every slide added to the candidate list
 
@@ -182,6 +183,7 @@ review:
   purity_reject_upper: 0.60   # propose split if upper bound < 0.60; otherwise sample another batch
   db: null                    # default: <outputs>/review/review.sqlite (per variant)
   n_rare: 2000                # outlier quota of the individual-cell candidate list (+ atypia.top_per_slide per slide)
+  heldout_n: 300              # uniformly random cells labelled blind (Held-out tab); never trained on
   candidates:                 # candidate-list clean-up (review-build)
     oversample: 4             # each source draws 4x its quota, then filters/de-duplicates back down
     dedupe_um: 48             # drop a candidate within 48 um (one crop FOV) of a better-ranked one on the same slide

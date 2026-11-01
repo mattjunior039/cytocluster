@@ -54,6 +54,11 @@ bash slurm/review.sh 4        # hours (≤ 24); 4 CPU / 48 GB, no GPU; ready in 
 - The left panel shows cross-validated accuracy.
 - Cells in debris-triaged clusters, and cells that resemble them, are never queued.
 
+**Held-out tab** (blind evaluation)
+- 300 random cells, one at a time, with 150 µm and 600 µm context; no cluster or model hints.
+- **←/→** move, **Enter** saves and advances. Each reviewer labels independently.
+- These labels are never trained on; they measure how accurate the propagated labels are.
+
 **Everywhere**
 - Double-click any cell for 150 µm and 600 µm views read live from the WSI.
 - New classes: **＋ New class…** at the bottom of any class menu.

@@ -28,7 +28,7 @@
   .brand { font-weight:650; letter-spacing:-.01em; }
   #who { width:96px; padding:3px 8px; font-size:13px; }
   .tabs { display:flex; gap:2px; margin-top:10px; }
-  .tabs button { flex:1; border:0; border-bottom:2px solid transparent; border-radius:0; background:none; color:var(--mut); padding:7px 2px 8px; font-size:13px; }
+  .tabs button { flex:1; border:0; border-bottom:2px solid transparent; border-radius:0; background:none; color:var(--mut); padding:7px 0 8px; font-size:12.5px; }
   .tabs button:hover { color:var(--fg); background:none; }
   .tabs button.on { color:var(--fg); border-bottom-color:var(--acc); font-weight:600; }
   #list { flex:1; overflow:auto; }
@@ -97,6 +97,12 @@
   #ctx .views { display:flex; gap:12px; flex-wrap:wrap; align-items:flex-start; margin-top:12px; }
   #ctx .views img { width:360px; max-width:100%; border-radius:8px; border:1px solid var(--line); background:#e5e7eb; display:block; }
   #ctx .views figure { margin:0; font-size:12px; color:var(--mut); }
+  .views.ho { display:flex; gap:14px; flex-wrap:wrap; align-items:flex-start; }
+  .views.ho figure { margin:0; font-size:12px; color:var(--mut); }
+  .views.ho img { width:300px; height:300px; object-fit:contain; border-radius:8px; border:1px solid var(--line); background:#e5e7eb; display:block; }
+  .ho-dots { display:flex; flex-wrap:wrap; gap:4px; padding:12px 14px; }
+  .ho-dots span { width:10px; height:10px; border-radius:2px; background:#e5e7eb; cursor:pointer; }
+  .ho-dots span.d { background:#93c5fd; } .ho-dots span.at { outline:2px solid var(--fg); outline-offset:1px; }
   @media (max-width: 800px) {
     body { flex-direction:column; }
     #side { flex:0 0 auto; width:auto; max-width:none; max-height:42vh; border-right:0; border-bottom:1px solid var(--line); }
@@ -115,6 +121,7 @@
       <button id="t-clusters" onclick="tab('clusters')" title="label whole clusters (broad L1 or fine L2)">Clusters</button>
       <button id="t-rare" onclick="tab('rare')" title="unsupervised outliers + top atypia-probe cells per slide">Candidates</button>
       <button id="t-al" onclick="tab('al')" title="active learning: the cells whose labels would teach the model most">Label next</button>
+      <button id="t-heldout" onclick="tab('heldout')" title="blind labels on random cells, used only to measure accuracy">Held-out</button>
     </nav>
   </header>
   <div id="list"></div>
@@ -177,14 +184,14 @@ async function pickClass(s){
 }
 
 // ---- tabs
-const TABS = ['slides','clusters','rare','al'];
+const TABS = ['slides','clusters','rare','al','heldout'];
 const loading = (list=true) => { $('#main').innerHTML = '<div class="empty"><p>Loading…</p></div>'; if (list) $('#list').innerHTML = ''; };
 const setTab = t => { for (const x of TABS) $('#t-'+x).classList.toggle('on', x===t); };
 function tab(t){
   if (t==='clusters') { setLevel(localStorage.getItem('clusterLevel') || 'l1');
     if (current && (current.includes('.') ? 'l2' : 'l1')===level) openCluster(current);
     else $('#main').innerHTML = `<div class="empty"><h2>Clusters</h2><p>Pick a cluster on the left. Look at its typical, boundary and outlier cells, propose a label, then confirm it with a purity check. <b>Double-click any cell</b> to see it in its slide.</p></div>`; }
-  else if (t==='rare') showRare(); else if (t==='al') showAL(''); else showSlides();
+  else if (t==='rare') showRare(); else if (t==='al') showAL(''); else if (t==='heldout') showHeldout(); else showSlides();
 }
 function setLevel(l){ level=l; localStorage.setItem('clusterLevel', l); setTab('clusters'); loadList(); }
 
@@ -360,6 +367,44 @@ async function alAgree(){
   for (const id of ok) await post(`/api/cell/${encodeURIComponent(id)}/label`, {label: pred[id], context: 'active-agree'});
   alDone(ok, 'model prediction');
 }
+
+// ---- held-out: blind labels on uniformly random cells (never shown with cluster, score or model output)
+let ho = null, hoAt = 0;
+async function showHeldout(at){
+  if (level!=='heldout') loading(); level='heldout'; setTab('heldout');
+  try { ho = await api('/api/heldout'); } catch(e) { $('#list').innerHTML = ''; $('#main').innerHTML = `<div class="empty"><p>${esc(e.message)}</p></div>`; return; }
+  const first = ho.cells.findIndex(c => !c.label);
+  hoAt = at != null ? Math.max(0, Math.min(at, ho.total-1)) : (first < 0 ? ho.total-1 : first);
+  $('#list').innerHTML = `<div class="lh"><div style="color:var(--fg)"><b>${ho.done}</b> of ${ho.total} labelled</div>
+    <div>uniformly random cells, shown blind; these labels only measure accuracy and never train the model</div></div>
+    <div class="ho-dots">${ho.cells.map((c,i) => `<span class="${c.label?'d':''}${i===hoAt?' at':''}" title="${i+1}${c.label?' · '+esc(nm(c.label)):''}" onclick="showHeldout(${i})"></span>`).join('')}</div>`;
+  const c = ho.cells[hoAt], id = encodeURIComponent(c.cell_id), ctx = f => `/api/cell/${id}/context.jpg?fov=${f}`;
+  const hide = `onerror="this.parentElement.style.display='none'"`;
+  $('#main').scrollTop = 0; $('#main').innerHTML = `<div class="ph"><h2>Held-out · ${hoAt+1} / ${ho.total}</h2>
+      <div class="sub">Label what you see. No cluster, score or model output is shown for these cells.${ho.done===ho.total?' <b>All done — thank you.</b>':''}</div></div>
+    <div class="views ho">
+      <figure><img src="/img/${id}.jpg" ${hide}><figcaption>cell</figcaption></figure>
+      <figure><img src="${ctx(150)}" ${hide}><figcaption>150 µm (ring = cell)</figcaption></figure>
+      <figure><img src="${ctx(600)}" ${hide}><figcaption>600 µm</figcaption></figure></div>
+    <div class="row" style="margin-top:16px">${classSel('holab', c.label || undefined)}<button class="primary" onclick="hoSave()" title="Enter">Save → next</button>
+      <button onclick="hoSave('unsure')">Unsure</button><span class="sp"></span>
+      <button class="ghost" onclick="showHeldout(hoAt-1)" ${hoAt?'':'disabled'} title="←">← Back</button><button class="ghost" onclick="showHeldout(hoAt+1)" ${hoAt<ho.total-1?'':'disabled'} title="→">Next →</button></div>
+    ${c.label?`<div class="mut small" style="margin-top:8px">your label: <b>${esc(nm(c.label))}</b> — saving again replaces it</div>`:''}`;
+  if (!c.label) { const s = $('#holab'); s.insertAdjacentHTML('afterbegin', '<option value="" disabled>choose a class…</option>'); s.value = ''; }
+}
+async function hoSave(l){
+  l = l || $('#holab').value; if (!l || l==='__new') return toast('choose a class first');
+  await post(`/api/heldout/${encodeURIComponent(ho.cells[hoAt].cell_id)}`, {label:l});
+  const next = ho.cells.findIndex((c,i) => i>hoAt && !c.label);
+  showHeldout(next >= 0 ? next : Math.min(hoAt+1, ho.total-1));
+}
+document.addEventListener('keydown', e => {
+  if (level!=='heldout' || $('#ctx').style.display==='block' || ['INPUT','TEXTAREA'].includes(e.target.tagName)) return;
+  const arrows = e.target.tagName!=='SELECT';
+  if (arrows && e.key==='ArrowLeft' && hoAt>0) showHeldout(hoAt-1);
+  else if (arrows && e.key==='ArrowRight' && ho && hoAt<ho.total-1) showHeldout(hoAt+1);
+  else if (e.key==='Enter' && e.target.tagName!=='BUTTON') { e.preventDefault(); hoSave(); }
+});
 
 // ---- slide by slide
 const IMPRESSIONS = ['NILM','ASC-US','LSIL','ASC-H','HSIL','SCC','AGC','Unsatisfactory','Unsure'];

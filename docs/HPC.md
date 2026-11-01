@@ -74,6 +74,10 @@ chunks). The `free` account is capped at 32 CPUs in total (`AssocGrpCpuLimit`). 
   - It writes `outputs/full/propagate/labels.parquet`: one row per cell with label, confidence, source and
     suspect flags.
   - The in-app button writes per-reviewer results to `propagate/<db name>/` instead.
+- **Held-out evaluation** (after propagate):
+  `srun -c4 --mem=32G -t 30 bash -c "source slurm/common.sh; cytocluster heldout-eval $RUN"`. Writes
+  `heldout_eval.json` (per-reviewer coverage, accuracy, balanced accuracy; pairwise κ) and per-class / per-cell
+  CSVs to the propagate dir. Merge copies held-out labels too.
 - **Audit:** every action is logged with a timestamp in the `audit` table of each reviewer DB.
 
 ## Tests and smoke run

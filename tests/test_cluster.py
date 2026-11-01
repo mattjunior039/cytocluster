@@ -447,3 +447,46 @@ def test_evaluate_clusters():
     # one slide per cluster => full leakage
     cl2 = cl.assign(l2=cl.slide_uid.radd("E0."), l1="E00")
     assert evaluate(cl2)[0]["l2_frac_single_slide"] == 1.0
+
+
+def test_atypia_gate_threshold_keeps_abnormal_cells():
+    from cytocluster.rare.atypia import fit_atypia
+
+    rng = np.random.default_rng(0)
+    d = 16
+    centres = {"benign": 0.0, "lsil": 2.0, "hsil": 4.0}
+    X, y, g = [], [], []
+    for s in range(6):
+        for c, mu in centres.items():
+            X.append(rng.normal(mu, 1.0, (30, d)))
+            y += [c] * 30
+            g += [f"s{s}"] * 30
+    X, y, g = np.vstack(X), np.array(y, object), np.array(g)
+    X_bg = rng.normal(-4.0, 1.0, (300, d))
+    model, res, _ = fit_atypia(X, y, g, X_bg, C_grid=(0.1,), gate_keep=0.9)
+    assert model.gate_thr is not None and 0 < model.gate_thr < 1
+    sc = model.score(np.vstack([X, X_bg]))
+    abn = np.r_[y != "benign", np.zeros(len(X_bg), bool)]
+    assert (sc.p_cell[abn] >= model.gate_thr).mean() >= 0.85
+    assert sc.atypia_score[abn].median() > sc.atypia_score[len(X):].quantile(0.95)
+    full = sc.p_cell >= model.gate_thr
+    assert np.allclose(sc.atypia_score[full], sc.atypia_raw[full])
+
+
+def test_heldout_eval_metrics():
+    from cytocluster.eval.heldout import evaluate_heldout
+    from cytocluster.review.build import heldout_sample
+
+    a, b = heldout_sample(1000, 50, 3), heldout_sample(1000, 50, 3)
+    assert len(a) == 50 and len(set(a)) == 50 and (a == b).all() and (np.diff(a) > 0).all()
+    assert len(heldout_sample(10, 50)) == 10 and len(heldout_sample(10, 0)) == 0
+    truth = pd.DataFrame({"cell_id": ["a", "b", "c", "d", "a", "b", "c"], "reviewer": ["X"] * 4 + ["Y"] * 3,
+                          "label": ["p", "q", "q", "unsure", "p", "q", "p"]})
+    pred = pd.DataFrame({"cell_id": ["a", "b", "c", "d"], "label": ["p", "q", None, "p"]})
+    s, per_class, cells = evaluate_heldout(truth, pred)
+    x = s["reviewers"]["X"]
+    assert x["n"] == 3 and abs(x["coverage"] - 2 / 3) < 1e-9 and x["accuracy_covered"] == 1.0
+    assert abs(x["accuracy_all"] - 2 / 3) < 1e-9 and s["n_unsure"] == 1
+    assert s["inter_reviewer"]["X|Y"]["n"] == 3 and abs(s["inter_reviewer"]["X|Y"]["agreement"] - 2 / 3) < 1e-9
+    q = per_class[(per_class.reviewer == "X") & (per_class.label == "q")].iloc[0]
+    assert q.n == 2 and q.abstained == 1 and q.recall == 0.5

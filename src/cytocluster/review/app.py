@@ -42,6 +42,8 @@ CREATE TABLE IF NOT EXISTS audit (ts REAL, reviewer TEXT, action TEXT, payload T
 CREATE TABLE IF NOT EXISTS custom_class (id TEXT PRIMARY KEY, note TEXT, reviewer TEXT, ts REAL);
 CREATE TABLE IF NOT EXISTS slide_review (slide_uid TEXT, status TEXT, impression TEXT, note TEXT, reviewer TEXT,
     ts REAL);
+CREATE TABLE IF NOT EXISTS heldout_cell (cell_id TEXT PRIMARY KEY, ord INTEGER);
+CREATE TABLE IF NOT EXISTS heldout_label (cell_id TEXT, label TEXT, reviewer TEXT, ts REAL);
 """
 
 
@@ -81,7 +83,8 @@ def latest_cluster_labels(store: Store) -> pd.DataFrame:
 
 def cell_labels(store: Store, answered: bool = False) -> dict:
     """{cell_id: label}: purity "agree" votes, overridden by individual cell labels (latest wins). With
-    ``answered=False`` the non-class answers ("unsure", "skip") are dropped."""
+    ``answered=False`` the non-class answers ("unsure", "skip") are dropped. Held-out cells are never returned,
+    however they were labelled, so they cannot train the queue or propagation."""
     from cytocluster.review.active import NOT_TRAINING
 
     cells = store.df("cell_label")
@@ -93,7 +96,19 @@ def cell_labels(store: Store, answered: bool = False) -> dict:
     if len(cells):
         last = cells.sort_values("ts").groupby("cell_id").tail(1)
         out.update(dict(zip(last.cell_id, last.label)))
+    for r in store.query("SELECT cell_id FROM heldout_cell"):
+        out.pop(r["cell_id"], None)
     return out if answered else {k: v for k, v in out.items() if v and v not in NOT_TRAINING}
+
+
+def heldout_labels(store: Store) -> pd.DataFrame:
+    """Latest blind label per (held-out cell, reviewer), in held-out order."""
+    df = store.df("heldout_label")
+    if df.empty:
+        return pd.DataFrame(columns=["cell_id", "reviewer", "label", "ts", "ord"])
+    df = df.sort_values("ts").groupby(["cell_id", "reviewer"]).tail(1)
+    order = pd.DataFrame(store.query("SELECT cell_id, ord FROM heldout_cell"), columns=["cell_id", "ord"])
+    return df.merge(order, on="cell_id", how="left").sort_values(["reviewer", "ord"]).reset_index(drop=True)
 
 
 def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: float = 0.80,
@@ -114,11 +129,18 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
     pool = pd.read_parquet(b / "purity_pool.parquet")
     crop_index = pd.read_parquet(b / "crop_index.parquet")
     rare = pd.read_parquet(b / "rare.parquet") if (b / "rare.parquet").exists() else pd.DataFrame()
+    heldout = pd.read_parquet(b / "heldout.parquet") if (b / "heldout.parquet").exists() else pd.DataFrame()
     neighbours = {lvl: pd.read_parquet(b / f"neighbours_{lvl}.parquet") for lvl in ("l1", "l2")
                   if (b / f"neighbours_{lvl}.parquet").exists()}
     taxonomy = yaml.safe_load(open(taxonomy_path))
     reader = CropReader(crop_index)
     store = Store(db_path)
+    if len(heldout):   # registered for good: a later bundle with another sample never releases these for training
+        with store._con() as con:
+            con.executemany("INSERT OR IGNORE INTO heldout_cell VALUES (?,?)",
+                            [(str(c), int(o)) for c, o in zip(heldout.cell_id, heldout.order)])
+    held_ids = [str(c) for c in heldout.cell_id] if len(heldout) else []
+    held_set = set(held_ids)
     queue = load_queue(b, active)
     slides = SlideReader(b, crops_dir, manifest_path) if (b / "slides.parquet").exists() else None
     app = FastAPI(title="CytoCluster review", docs_url=None, redoc_url=None)
@@ -256,7 +278,7 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
     def get_rare(offset: int = 0, n: int = 60, cluster: str | None = None, show_hidden: bool = False):
         df = rare if cluster is None else rare[(rare.l1 == cluster) | (rare.l2 == cluster)]
         lab = store.df("cell_label")
-        done = set(lab.cell_id) if len(lab) else set()
+        done = (set(lab.cell_id) if len(lab) else set()) | held_set
         df = df[~df.cell_id.isin(done)] if len(df) else df
         hidden = 0
         if len(df) and queue is not None:
@@ -272,7 +294,7 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
         if queue is None:
             raise HTTPException(404, "no active-learning pool in this bundle (rerun review-build)")
         labs, tri = cell_labels(store, answered=True), triage()
-        b = queue.next(labs, n or None, [e for e in exclude.split(",") if e], slide=slide or None, **tri)
+        b = queue.next(labs, n or None, [e for e in exclude.split(",") if e] + held_ids, slide=slide or None, **tri)
         return {"cells": [_clean(d) for d in b.to_dict("records")], "status": queue.status(labs, cv=False, **tri)}
 
     @app.get("/api/al/status")
@@ -280,6 +302,27 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
         if queue is None:
             return {"pool": 0}
         return queue.status(cell_labels(store, answered=True), **triage())
+
+    @app.get("/api/heldout")
+    def heldout_list(req: Request):
+        """The blind set in fixed order with this reviewer's own labels only (no cluster, score or model output)."""
+        if not len(heldout):
+            raise HTTPException(404, "no held-out set in this bundle (set review.heldout_n and rerun review-build)")
+        lab = heldout_labels(store)
+        mine = lab[lab.reviewer == reviewer(req)]
+        mine = dict(zip(mine.cell_id, mine.label))
+        return {"cells": [{"cell_id": str(c), "label": mine.get(str(c))} for c in heldout.cell_id],
+                "done": int(sum(str(c) in mine for c in heldout.cell_id)), "total": int(len(heldout))}
+
+    @app.post("/api/heldout/{cell_id}")
+    def heldout_label(cell_id: str, req: Request, payload: dict = Body(...)):
+        if cell_id not in held_set:
+            raise HTTPException(404, f"{cell_id} is not a held-out cell")
+        if not payload.get("label"):
+            raise HTTPException(400, "label required")
+        store.exec("INSERT INTO heldout_label VALUES (?,?,?,?)", (cell_id, payload["label"], reviewer(req), time.time()),
+                   audit=(reviewer(req), "heldout_label", {"cell_id": cell_id, "label": payload["label"]}))
+        return {"ok": True}
 
     @app.get("/img/{cell_id}.jpg")
     def img(cell_id: str, kind: str = "jpg"):
@@ -430,7 +473,8 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
         return {"clusters": tot, "accepted": acc, "cells_in_accepted_l2": cells_acc,
                 "purity_votes": len(store.query("SELECT 1 FROM purity_vote")),
                 "cell_labels": len(store.query("SELECT 1 FROM cell_label")),
-                "slides_reviewed": int(len(slide_reviews())), "slides": int(len(slides.slides)) if slides else 0}
+                "slides_reviewed": int(len(slide_reviews())), "slides": int(len(slides.slides)) if slides else 0,
+                "heldout": int(len(heldout))}
 
     app.state.store = store
     return app

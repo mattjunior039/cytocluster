@@ -13,7 +13,7 @@ log.
 | 4 | **Verify 3-tier labels:** spot-check ~50 cells, mostly "atypical" and "dysplasia" (Q2) | 0.5 h | Decides whether the 3-tier set can keep training the atypia probe and weighting the encoder benchmark |
 | 5 | **Slide impressions** (Bethesda) for ~30 slides, including the 15 with 3-tier annotations | 1–2 h | First slide-level ground truth (none exists) |
 | 6 | **Label next:** ~200–400 cells from the active-learning queue | 1–2 h | Classifier training labels; real (not simulated) active-learning curve |
-| 7 | **Held-out set:** ~300 uniformly random cells labelled blind, never used for training. The export is still to be built | 1 h | Unbiased accuracy of propagated labels |
+| 7 | **Held-out set:** ~300 uniformly random cells labelled blind in the Held-out tab, never used for training | 1 h | Unbiased accuracy of propagated labels |
 | 8 | **Second reviewer** repeats task 2 on ~20 clusters, plus task 7 | 1–2 h | Inter-rater agreement |
 
 ## Open questions

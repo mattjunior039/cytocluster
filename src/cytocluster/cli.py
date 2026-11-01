@@ -651,7 +651,7 @@ def atypia(config: str = ConfigOpt, overrides: list[str] = OverOpt, force: bool 
     bg = pool[stratified_subsample(cells.iloc[pool], int(a.n_background), seed=cfg.run.seed)]
     model, res, oof = fit_atypia(X_lab, y_lab, lab.group.astype(str).to_numpy(), l2norm(emb.take(bg)),
                                  np.vstack(X_pub) if X_pub else None, np.concatenate(y_pub) if y_pub else None,
-                                 tuple(a.C_grid))
+                                 tuple(a.C_grid), float(a.get("gate_keep", 0.95)))
     res.to_csv(d / "loso.csv", index=False)
     atomic_write_parquet(lab[["cell_id", "slide_uid", "label"]].assign(oof_atypia=oof), d / "loso_oof.parquet")
     joblib.dump(model, d / "probe.joblib")
@@ -660,7 +660,8 @@ def atypia(config: str = ConfigOpt, overrides: list[str] = OverOpt, force: bool 
     atomic_write_parquet(sc, d / "atypia.parquet")
     sel = res[res.selected].iloc[0]
     typer.echo(res.round(3).to_string())
-    typer.echo(f"selected {sel.train} C={sel.C}: within-slide AUROC {sel.auc_within:.3f} ({sel.n_slides} slides); "
+    typer.echo(f"selected {sel.train} C={sel.C}: within-slide AUROC {sel.auc_within:.3f} ({sel.n_slides} slides), "
+               f"gate threshold {model.gate_thr}; "
                f"scored {len(sc)} cells -> {d}")
 
 
@@ -864,6 +865,10 @@ def propagate(config: str = ConfigOpt, overrides: list[str] = OverOpt):
     if "slide_uid" not in meta:
         meta["slide_uid"] = meta.cell_id.astype(str).str.rsplit("_", n=1).str[0]
     cluster_labels, cell_labels = export_labels(db)
+    hp = outputs_dir(cfg, "review", "bundle") / "heldout.parquet"
+    if hp.exists():   # also when the DB never registered them (e.g. a merge of older reviewer DBs)
+        for c in pd.read_parquet(hp, columns=["cell_id"]).cell_id.astype(str):
+            cell_labels.pop(c, None)
     for c in junk_clusters(db):
         cluster_labels.setdefault(c, ARTIFACT)
     # accepted L1 labels apply to their L2 children unless the child has its own label
@@ -886,6 +891,38 @@ def propagate(config: str = ConfigOpt, overrides: list[str] = OverOpt):
     tmp.replace(d / "status.json")
     typer.echo(json.dumps({k: status[k] for k in ("n_cells", "labelled_frac", "by_source", "label_counts",
                                                   "cv_reviewed_cells", "n_suspect", "n_label_issues", "seconds")}))
+
+
+@app.command("heldout-eval")
+def heldout_eval(config: str = ConfigOpt, overrides: list[str] = OverOpt):
+    """Accuracy of the latest propagated labels on the blind held-out set (review app, Held-out tab). Writes
+    heldout_eval.json / _classes.csv / _cells.csv next to the propagated labels."""
+    from cytocluster.eval.heldout import evaluate_heldout
+    from cytocluster.review.app import Store, heldout_labels
+
+    cfg, _ = _setup("heldout-eval", config, overrides)
+    d = propagate_dir(cfg)
+    truth = heldout_labels(Store(review_db(cfg)))
+    if truth.empty:
+        raise typer.BadParameter(f"no held-out labels in {review_db(cfg)} yet")
+    if not (d / "labels.parquet").exists():
+        raise typer.BadParameter(f"no propagated labels in {d}: run propagate first")
+    cols = [c for c in ("cell_id", "label", "confidence") if c in pq_names(d / "labels.parquet")]
+    pred = pd.read_parquet(d / "labels.parquet", columns=cols, filters=[("cell_id", "in", list(truth.cell_id.unique()))])
+    summary, per_class, cells = evaluate_heldout(truth, pred)
+    summary["labels"] = str(d / "labels.parquet")
+    atomic_write_text(json.dumps(summary, indent=2), d / "heldout_eval.json")
+    per_class.to_csv(d / "heldout_eval_classes.csv", index=False)
+    cells.to_csv(d / "heldout_eval_cells.csv", index=False)
+    typer.echo(json.dumps(summary, indent=2))
+    if len(per_class):
+        typer.echo(per_class.to_string(index=False))
+
+
+def pq_names(path) -> list[str]:
+    import pyarrow.parquet as pq
+
+    return pq.read_schema(path).names
 
 
 @app.command()

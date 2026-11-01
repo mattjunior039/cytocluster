@@ -126,15 +126,28 @@ def candidate_list(cells: pd.DataFrame, n_rare: int, per_slide: int, Z: np.ndarr
 AL_SHOW = ["cell_area_um2", "nuc_area_um2", "nc_ratio", "nuc_hema_mean", "cyto_r_over_b", "nuc_count"]
 
 
-def write_al_pool(cells: pd.DataFrame, Z: np.ndarray, out: Path, act, must_ids, seed: int = 0) -> pd.DataFrame:
+def heldout_sample(n_cells: int, n: int, seed: int = 0) -> np.ndarray:
+    """Sorted row positions of ``n`` uniformly random cells for blind held-out labelling (own RNG stream, so it does
+    not move when other review settings change)."""
+    if n <= 0 or not n_cells:
+        return np.zeros(0, np.int64)
+    rng = np.random.default_rng([int(seed), 0x4E1D])
+    return np.sort(rng.choice(n_cells, min(int(n), n_cells), replace=False))
+
+
+def write_al_pool(cells: pd.DataFrame, Z: np.ndarray, out: Path, act, must_ids, seed: int = 0,
+                  exclude: np.ndarray | None = None) -> pd.DataFrame:
     """Active-learning pool for the review app: ``al_pool.parquet`` (cell ids, clusters, typicality, a few
-    morphometrics for captions) + ``al_X.npy`` (float16 [embedding | weighted morphometrics], row-aligned)."""
+    morphometrics for captions) + ``al_X.npy`` (float16 [embedding | weighted morphometrics], row-aligned).
+    ``exclude``: row positions never put in the pool (held-out cells)."""
     from cytocluster.morph.features import FEATURES
     from cytocluster.review.active import pool_features, sample_pool, typicality
 
     must = np.flatnonzero(cells.cell_id.isin(set(must_ids)).to_numpy())
     groups = cells.l2.astype(str).to_numpy() if "l2" in cells else np.zeros(len(cells), int)
     pos = sample_pool(groups, int(act.get("pool_size", 200_000)), must, seed)
+    if exclude is not None and len(exclude):
+        pos = pos[~np.isin(pos, exclude)]
     feats = [c for c in FEATURES if c in cells]
     morph = cells[feats].iloc[pos].to_numpy(np.float64) if feats else None
     X = pool_features(np.asarray(Z[pos], np.float32), morph, float(act.get("morph_weight", 0.5)))
@@ -158,6 +171,12 @@ def build_bundle(cells: pd.DataFrame, Z: np.ndarray, out_dir: str | Path, cfg, s
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(cfg.run.seed)
+    # blind held-out set first, so it can be kept out of every pool a reviewer labels for training
+    held_pos = heldout_sample(len(cells), int(r.get("heldout_n", 0) or 0), int(cfg.run.seed))
+    held = cells.iloc[held_pos][["cell_id", "slide_uid"]].reset_index(drop=True)
+    held.insert(0, "order", np.random.default_rng([int(cfg.run.seed), 0x0D3D]).permutation(len(held)))
+    held = held.sort_values("order").reset_index(drop=True)
+    held_ids = set(held.cell_id)
     cards = pd.concat([report_cards(cells, "l1", stability), report_cards(cells, "l2", stability)], ignore_index=True)
     cards["signature"] = cards.apply(signature_text, axis=1)
     cards["parent"] = np.where(cards.level == "l2", cards.cluster.str.split(".").str[0], None)
@@ -180,7 +199,7 @@ def build_bundle(cells: pd.DataFrame, Z: np.ndarray, out_dir: str | Path, cfg, s
                 for k, i in enumerate(arr):
                     ex_rows.append({"cluster": c, "level": level, "kind": kind, "rank": k, "cell_id": cells.cell_id.iat[i]})
             # uniform random pool for purity batches (excludes exemplars so the estimate is unbiased)
-            pool = np.setdiff1d(members, np.concatenate([t, b, o]))
+            pool = np.setdiff1d(members, np.concatenate([t, b, o, held_pos]))
             pool = rng.permutation(pool)[:pool_per_cluster]
             for k, i in enumerate(pool):
                 pool_rows.append({"cluster": c, "level": level, "order": k, "cell_id": cells.cell_id.iat[i]})
@@ -193,11 +212,13 @@ def build_bundle(cells: pd.DataFrame, Z: np.ndarray, out_dir: str | Path, cfg, s
                           min_lum_p95=cc.get("min_lum_p95", None), diversity_groups=int(cc.get("diversity_groups", 0) or 0),
                           seed=int(cfg.run.seed), io_workers=int(cc.get("io_workers", 8)))
     if len(rare):
+        rare = rare[~rare.cell_id.isin(held_ids)].reset_index(drop=True)
         log.info("review candidates: %s", rare.why.value_counts().to_dict())
     shown = set(ex.cell_id) | set(pool.cell_id) | set(rare.cell_id if len(rare) else [])
     act = cfg.get("active", None) or {}
     if int(act.get("pool_size", 0) or 0) > 0:
-        shown |= set(write_al_pool(cells, Z, out, act, shown, int(cfg.run.seed)).cell_id)
+        shown |= set(write_al_pool(cells, Z, out, act, shown - held_ids, int(cfg.run.seed), held_pos).cell_id)
+    shown |= held_ids
     cols = [c for c in CROP_COLS if c in cells]
     crop_index = cells.loc[cells.cell_id.isin(shown), cols + [c for c in ("slide_uid", "l1", "l2") if c in cells]]
     atomic_write_parquet(cards, out / "clusters.parquet")
@@ -206,6 +227,11 @@ def build_bundle(cells: pd.DataFrame, Z: np.ndarray, out_dir: str | Path, cfg, s
     atomic_write_parquet(crop_index, out / "crop_index.parquet")
     if len(rare):
         atomic_write_parquet(rare, out / "rare.parquet")
+    if len(held):
+        atomic_write_parquet(held, out / "heldout.parquet")
+        log.info("held-out set: %d uniformly random cells (blind; never used for training)", len(held))
+    else:
+        (out / "heldout.parquet").unlink(missing_ok=True)
     (out / "bundle.json").write_text(json.dumps({"n_cells": len(cells), "n_l1": int(cells.l1.nunique()),
                                                  "n_l2": int(cells.l2.nunique()), "run_tag": cfg.run.tag}, indent=1))
     log.info("review bundle: %d clusters, %d exemplars, %d pool cells -> %s", len(cards), len(ex), len(pool), out)

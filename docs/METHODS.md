@@ -47,13 +47,16 @@
   - detect ~1.5 days, crops ~1.5 days, embed ~3 days (~530 GPU-h);
   - batch 4.8 h, cluster 1.2 h, atypia 1.9 h;
   - propagation ~8 min.
-- **Detector** (vs partial ground truth):
+- **Detector** (full run; centroid recall = annotated cell centre inside a detection):
 
-  | | Recall | Precision |
-  |---|---|---|
-  | Ensemble | 0.35 | ≥ 0.12 (GT is partial) |
-  | YOLO | 0.25 | 0.51 |
-  | Cellpose | 0.21 | — |
+  | Annotation set | Recall |
+  |---|---|
+  | 3-tier benign / atypical / dysplasia | 0.87 / 0.88 / 0.87 |
+  | cx validation, squamous | 0.81 |
+  | crowded / multiple-cell annotations | 0.70–0.75 |
+
+  Abnormal cells are not under-detected. The earlier 0.35 was box IoU ≥ 0.5 against partial boxes, which mostly
+  measures box shape. Precision is not measurable (annotations are partial).
 
 - **Encoder** (pilot, 10 slides): frozen UNI2-h beat the alternatives on clustering.
 
@@ -115,7 +118,7 @@
 ## Limitations
 - None of the clusters or labels has been validated by a pathologist yet.
 - Large L2 clusters may be mixed, and Bethesda mapping is untested.
-- Detector recall is modest, and recall on abnormal cells specifically is unmeasured.
+- Detection misses ~12–19% of single cells and ~25–30% of cells in crowded groups.
 - Conventional smears produce many debris, blood and obscured-material clusters; triage them first.
 - Proxy labels are few and slide-confounded; the 3-tier set (probe training, benchmark) is of unverified origin.
   The trusted Honduras set is small (10 slides, 66 LSIL). No slide-level diagnoses exist.
@@ -126,13 +129,16 @@
 1. **Pathologist pilot** (`CYTOPATHOLOGIST.md`): debris triage, cluster purity, verification of the existing
    labels, slide impressions, open questions. Retrain the atypia probe on verified labels; rework the cell gate
    (threshold or compartment-based instead of a multiplier) and re-check on the Honduras crops.
-2. **Held-out evaluation:** about 300 uniformly random cells labelled blind and never trained on, for unbiased
-   accuracy of propagated labels. This needs a small export or app mode, which is not built yet.
+2. **Held-out evaluation:** 300 uniformly random cells (`review.heldout_n`) are labelled blind in the app's
+   Held-out tab and are never trained on (excluded from propagation, active learning and purity pools).
+   `heldout-eval` scores propagated labels against them: coverage, accuracy, balanced accuracy, inter-reviewer κ.
 3. **Measure the efficiency:** pathologist-minutes per cell covered, from the `audit` table timestamps, versus
    cell-by-cell labelling.
 4. **Projection head** (supervised contrastive on reviewed labels) on the existing embeddings, then re-cluster.
    This takes hours, not a re-embed.
-5. **Continued SSL** (`submit_pipeline.sh ssl`), only if labels show that the encoder is the bottleneck.
+5. **Detector** (optional): add I-Chuang Liao's `yolo_seg_v6` to the ensemble, or fine-tune on her round
+   annotations, if crowded-group recall matters.
+6. **Continued SSL** (`submit_pipeline.sh ssl`), only if labels show that the encoder is the bottleneck.
 6. **Groups and sheets:** embed the 192 µm crops and cluster them separately.
 7. **Generalisation:** liquid-based (ThinPrep/SurePath) slides and a second site; detector recall on abnormal cells.
 8. **Outputs:** export propagated labels as a training set for classifiers and foundation models. A paper would

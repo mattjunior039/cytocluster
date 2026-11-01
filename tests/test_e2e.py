@@ -34,7 +34,7 @@ def pipeline(tmp_path, monkeypatch):
           "cluster.min_cluster_size=4", "cluster.l2_min_cells=30", "cluster.l2_resolutions=[0.5,1.0]",
           "cluster.subsample=60", "cluster.max_per_slide=30",
           "rare.min_l1_size=10", "rare.knn=5", "rare.top_frac=0.1",
-          "review.purity_sample=10", "review.exemplars_typical=4", "review.exemplars_boundary=2",
+          "review.purity_sample=10", "review.exemplars_typical=4", "review.exemplars_boundary=2", "review.heldout_n=6",
           "propagate.per_cluster=20"]
     args = [x for o in ov for x in ("-o", o)]
     runner = CliRunner()
@@ -94,6 +94,10 @@ def test_full_pipeline(pipeline, monkeypatch):
     st = json.loads((out / "propagate" / "status.json").read_text())
     assert st["state"] == "done" and st["n_cells"] == n_cells
     assert pd.read_parquet(out / "propagate" / "slide_labels.parquet").n.sum() == n_cells
+    run("heldout-eval")
+    hv = json.loads((out / "propagate" / "heldout_eval.json").read_text())
+    assert set(hv["reviewers"]) == {"MF", "PATH"} and hv["reviewers"]["PATH"]["n"] == 1 and hv["reviewers"]["MF"]["n"] == 1 and hv["n_unsure"] == 1
+    assert (out / "propagate" / "heldout_eval_cells.csv").exists()
     _exercise_propagate_button(out, bundle, db, run)
     # a combined-encoder variant shares crops/embeddings but writes its own downstream outputs
     v = ("-o", "embed.name=cytofm+alt", "-o", "run.variant=combo")
@@ -181,6 +185,24 @@ def _exercise_app(out, bundle):
     assert prog["accepted"].get("l1") == 1 and prog["cell_labels"] == 1
     cluster_labels, cell_labels = export_labels(str(db))
     assert cluster_labels == {cid: classes[0]} and cell_labels[rc] == "test_class"
+    # held-out: blind, per reviewer, kept out of every training pool and out of training even if labelled elsewhere
+    held = pd.read_parquet(bundle / "heldout.parquet").cell_id.tolist()
+    assert len(held) == 6 and len(set(held)) == 6
+    shown = set(pd.read_parquet(bundle / "purity_pool.parquet").cell_id) | set(pd.read_parquet(bundle / "al_pool.parquet").cell_id)
+    assert not shown & set(held) and not set(pd.read_parquet(bundle / "rare.parquet").cell_id) & set(held)
+    ho = client.get("/api/heldout", headers=H).json()
+    assert [c["cell_id"] for c in ho["cells"]] == held and ho["done"] == 0 and set(ho["cells"][0]) == {"cell_id", "label"}
+    assert client.get(f"/img/{held[0]}.jpg").status_code == 200
+    assert client.post(f"/api/heldout/{rc}", json={"label": "test_class"}, headers=H).status_code == 404
+    for lab_ in ("asc_us_lsil", "test_class"):                     # relabelling: latest wins
+        assert client.post(f"/api/heldout/{held[0]}", json={"label": lab_}, headers=H).json()["ok"]
+    client.post(f"/api/heldout/{held[1]}", json={"label": "unsure"}, headers=H)
+    ho = client.get("/api/heldout", headers=H).json()
+    assert ho["done"] == 2 and ho["cells"][0]["label"] == "test_class"
+    assert client.get("/api/heldout", headers={"X-Reviewer": "XY"}).json()["done"] == 0
+    client.post(f"/api/cell/{held[2]}/label", json={"label": "test_class"}, headers=H)
+    assert not set(held) & set(export_labels(str(db))[1])
+    assert not set(held) & {c["cell_id"] for c in client.get("/api/rare", params={"n": 500}).json()["cells"]}
     # active-learning queue: cold start = typical, unlabelled, servable cells
     assert (bundle / "al_X.npy").exists() and (bundle / "al_pool.parquet").exists()
     nb = client.get("/api/al/next", params={"n": 6}).json()
@@ -311,7 +333,10 @@ def _check_slides(out, bundle, db, run):
     assert c.get("/api/progress").json()["slides_reviewed"] == 1
     c.post(f"/api/cell/{al[0]['cell_id']}/label", json={"label": "rbc", "context": "slide"}, headers=H)
     n = lambda t: sqlite3.connect(db).execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]  # noqa: E731
+    held0 = pd.read_parquet(bundle / "heldout.parquet").cell_id.iloc[0]
+    c.post(f"/api/heldout/{held0}", json={"label": "rbc"}, headers=H)
     before = n("cell_label")
     added = merge_db(db2, db)
     assert added["cell_label"] == 1 and added["slide_review"] == 1 and n("cell_label") == before + 1
+    assert added["heldout_label"] == 1 and added["heldout_cell"] == 0 and n("heldout_cell") == 6
     assert set(merge_db(db2, db).values()) == {0}                   # idempotent
