@@ -85,7 +85,7 @@ post() {  # everything after embedding; re-runnable on its own
 rbuild() {  # review-build -> review-slides (per-slide tables + thumbnails; must follow every rebuild)
   local v
   v=$(sub "${1:-}" --cpus-per-task=16 --mem=$RV_MEM --time=6:00:00 -- review-build)
-  sub "$v" --cpus-per-task=8 --mem=$RV_MEM --time=3:00:00 -- review-slides
+  sub "$v" --cpus-per-task=8 --mem=32G --time=1:00:00 -- review-slides   # full cohort: ~6 min, 17 GB
 }
 recluster() {  # cluster -> rare + name -> review-build on the existing batch-corrected embeddings
   local c r n a

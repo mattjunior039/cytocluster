@@ -72,8 +72,9 @@ another day continues where you stopped.
 
 ### 3b. Open the tunnel (terminal window 2, on your computer)
 
-Copy the `ssh -N -L ...` line exactly as printed and run it **on your own computer** (not on the cluster). It may
-ask for your password once or twice, then shows nothing: that is correct. Leave this window open.
+Copy the `ssh -N -L ...` line exactly as printed and run it **on your own computer** (not on the cluster). The
+first time you reach a given node it asks *Are you sure you want to continue connecting (yes/no)?*: type `yes`. It
+may ask for your password once or twice, then shows nothing: that is correct. Leave this window open.
 
 ### 3c. Open the app
 
@@ -180,6 +181,7 @@ similar clusters.
 | Tunnel: *Address already in use* | Something on your computer uses port 8765. Change the first `8765` in the ssh line to e.g. `8790` and open http://localhost:8790 |
 | Browser: *can't connect* | The tunnel window must stay open; check it shows no error, then reload |
 | Context view (double-click) is slow | The first view of a slide opens the whole-slide file (a few seconds); later views are fast |
+| The first *Label next* batch takes about 30 s | It loads the model's cell pool once per session; later batches take about 3 s |
 | Other reviewers' labels are not shown | Each reviewer works in their own file, so reviews stay independent; Matthew merges them afterwards |
 
 ---
@@ -187,8 +189,8 @@ similar clusters.
 ## For Matthew: building, merging, other runs
 
 - Build (once per run, after clustering): `bash slurm/submit_pipeline.sh slides` or
-  `sbatch --account=free --cpus-per-task=8 --mem=128G --time=3:00:00 slurm/step.sbatch review-slides <run -o overrides>`.
-  This writes the slide tables and thumbnails into `outputs/<tag>/review/bundle/`.
+  `sbatch --account=free --cpus-per-task=8 --mem=32G --time=1:00:00 slurm/step.sbatch review-slides <run -o overrides>`.
+  The full cohort (189 slides, 70M cells) takes about 6 minutes and 17 GB. This writes the slide tables and thumbnails into `outputs/<tag>/review/bundle/`.
 - Merge reviewers into the main DB (repeat safely any time), in a job, not on the submit node:
   ```bash
   srun --account=free -c2 --mem=8G -t 30 bash -c 'source slurm/common.sh; \
