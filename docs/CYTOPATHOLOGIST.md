@@ -1,7 +1,6 @@
 # Cytopathologist review and open questions
 
-Thank you for helping. Everything happens in the review app (`REVIEW_GUIDE.md`); someone with Discovery access can
-start it for you. Every action is timestamped in the app's audit log, so the review itself also gives us
+Thank you for helping. Everything happens in the review app (`REVIEW_GUIDE.md`); Every action is timestamped in the app's audit log, so the review itself also gives us
 evaluation data.
 
 ## Ways you can help

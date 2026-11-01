@@ -108,7 +108,6 @@
 ## Key decisions
 - **Frozen UNI2-h, no fine-tuning.**
   - It won the benchmark, including over the cytology-specific CytoFM.
-  - Its licence (CC-BY-NC-ND) rules out distributing adapted weights.
   - There are no labels yet to show that adaptation helps.
   - DINO+iBOT continued pretraining of CytoFM is implemented (`ssl`) but has not been run.
 - **Fixed physical field of view.** Size is a diagnostic cue, so crops are never rescaled.
