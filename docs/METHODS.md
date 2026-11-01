@@ -106,9 +106,10 @@
   budgets and for rare classes.
 
 ## Key decisions
-- **Frozen UNI2-h, no fine-tuning.**
+- **Frozen UNI2-h, no fine-tuning yet.**
   - It won the benchmark, including over the cytology-specific CytoFM.
-  - There are no labels yet to show that adaptation helps.
+  - There are no labels yet to show that adaptation helps. Permission to modify UNI2-h has been obtained;
+    adaptation is planned once labels exist (Future work 6).
   - DINO+iBOT continued pretraining of CytoFM is implemented (`ssl`) but has not been run.
 - **Fixed physical field of view.** Size is a diagnostic cue, so crops are never rescaled.
 - **48 µm field of view.** It is best for single cells; groups get a 192 µm crop, which is not yet embedded.
@@ -145,8 +146,20 @@
    This takes hours, not a re-embed.
 5. **Detector** (optional): add I-Chuang Liao's `yolo_seg_v6` to the ensemble, or fine-tune on her round
    annotations, if crowded-group recall matters.
-6. **Continued SSL** (`submit_pipeline.sh ssl`), only if labels show that the encoder is the bottleneck.
-6. **Groups and sheets:** embed the 192 µm crops and cluster them separately.
-7. **Generalisation:** liquid-based (ThinPrep/SurePath) slides and a second site; detector recall on abnormal cells.
-8. **Outputs:** export propagated labels as a training set for classifiers and foundation models. A paper would
+6. **Adapt UNI2-h**, only if item 4 shows that the encoder is the limit:
+   - Continued DINO+iBOT pretraining on our crops. The `ssl` step (curation, cytology augmentations, losses,
+     layer decay) is built for CytoFM; port it to UNI2-h (ViT-H/14, SwiGLU, register tokens). UNI2-h ships
+     without a DINO head, so warm up a new head on the frozen backbone first.
+   - LoRA or the last few blocks only, with gradient checkpointing; a distillation term to the frozen UNI2-h
+     limits forgetting.
+   - Sample balanced across slides and scan batches, plus stain jitter, so scan-batch correction may become
+     unnecessary.
+   - Pilot on ~1M cells before re-embedding all 70M (~530 GPU-h).
+   - Adopt only if it beats frozen UNI2-h on held-out accuracy, cluster purity, Honduras within-slide AUROC,
+     scan-batch mixing and rare-cell yield.
+   - Adapted weights are trained on patient data: keep them on DartFS, never publish them.
+   - Supervised fine-tuning only once thousands of reviewed labels exist.
+7. **Groups and sheets:** embed the 192 µm crops and cluster them separately.
+8. **Generalisation:** liquid-based (ThinPrep/SurePath) slides and a second site; detector recall on abnormal cells.
+9. **Outputs:** export propagated labels as a training set for classifiers and foundation models. A paper would
    most likely be an annotation-efficiency workflow paper, and needs items 1–3 first.

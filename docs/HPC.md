@@ -32,7 +32,7 @@ hash and job IDs.
 | `bench` | Encoder × FOV × pooling benchmark → `bench/bench_ranking.csv` |
 | `cluster` | embed (GPU array) → batch → cluster → rare + name + atypia → review-build → review-slides |
 | `post` / `recluster` / `relabel` / `review` / `atypia` / `slides` | Partial re-runs without re-embedding; see the script header |
-| `ssl` | CytoFM DINO+iBOT continued pretraining (not run yet; days on 1–4 GPUs) |
+| `ssl` | DINO+iBOT continued pretraining, CytoFM init (not run yet; days on 1–4 GPUs). UNI2-h port planned (METHODS, Future work 6) |
 
 Extra CLI commands: `evaluate` (proxy metrics → `cluster/eval.json`), `al-sim` (active-learning simulation),
 `propagate`, `review-merge`, `info`. `-o run.variant=<v>` writes cluster/review outputs to

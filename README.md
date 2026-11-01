@@ -34,7 +34,8 @@ slides → QC → detect (YOLO+Cellpose) → 96 µm crops → morphometrics
 - Slides, crops and outputs stay on DartFS; outputs use pseudonymous `slide_uid`s.
 - The review app binds to localhost on a compute node and is reached by SSH tunnel.
 - `.gitignore` and the pre-commit hook keep images, tables, arrays and weights out of git.
-- Gated models (UNI2-h, Virchow2, CONCH; CC-BY-NC-ND) run locally, for inference only.
+- Gated models (UNI2-h, Virchow2, CONCH; CC-BY-NC-ND) run locally. Permission to modify UNI2-h has been
+  obtained; adapted weights stay on DartFS and are not redistributed.
 
 ## Tests
 `pip install -e .[all,dev] && pytest` runs on synthetic data, including an end-to-end CLI → review app →
