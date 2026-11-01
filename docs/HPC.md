@@ -41,7 +41,7 @@ tail -n 40 logs/setup_env_*.out    # expect "faiss + torch coexist ok", "HF user
 | 8d | `cytocluster al-sim -o run.tag=v1 [--oracle proxy,l1,l2] [--pool 30000] [--budgets 24,48,96,192,384]` | CPU (16 cores, 64 GB, ~1-2 h) | Simulates the *Label next* queue (random / cluster_margin / typiclust_margin / hybrid) against proxy or cluster labels with slide-grouped folds -> `review/al_sim/<oracle>{,_summary}.csv` (balanced accuracy, macro-F1, classes and rare classes found per label budget). The l1/l2 oracles come from the same embedding, so treat them as a coverage check only |
 | 8e | `submit_pipeline.sh slides -o run.tag=v1 -o ...` (`cytocluster review-slides`) | CPU (8 cores, 96 GB, ~30-60 min full cohort) | Slide-by-slide tables + thumbnails in the bundle (`slides.parquet`, `slide_comp.parquet`, `slides/<uid>.{parquet,jpg}`). Runs automatically after every `review-build`. Several reviewers: each serves with `-o review.db=$HOME/cc_review_<initials>.sqlite`; `cytocluster review-merge <files>` combines them. See `docs/REVIEW_GUIDE.md` |
 | 9 | `cytocluster review-serve -o run.tag=v1` | interactive node | Pathologist review (see below) |
-| 10 | `cytocluster propagate -o run.tag=v1` | CPU | Labels for all cells, plus suspected label errors |
+| 10 | `cytocluster propagate -o run.tag=v1` | CPU (8 cores, 64G) | Labels for all cells from the review DB (linear classifier on reviewed cells + accepted clusters), plus cells to re-check. Also the review app's **Update labels for all cells** button |
 
 Every step writes `outputs/<tag>/_manifests/<step>_*.json`, which records the git SHA, config hash, host and SLURM IDs. Per-slide steps skip finished slides, so a failed array can simply be resubmitted. SSL resumes from `checkpoint.pt`.
 

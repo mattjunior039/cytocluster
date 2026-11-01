@@ -11,7 +11,7 @@ slides ─► QC ─► detect/segment ─► cell crops (96 µm, tar shards) �
                                         │                                                       │
                      CONCH zero-shot suggestions ─► review bundle ─► review app (exemplars, Wilson purity check)
                                                                           │
-                                         accepted labels ─► kNN label propagation + label-error flags
+                                         accepted labels ─► all-cell classifier + label-error flags
 ```
 
 ## Why this design

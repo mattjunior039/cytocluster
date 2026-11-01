@@ -84,7 +84,7 @@ async function propStatus(){
   const busy = st.state==='pending' || st.state==='running', L = st.last;
   const head = L ? `All cells: ${(L.labelled_frac*100).toFixed(0)}% labelled · updated ${when(L.finished)}` : 'All cells: not labelled yet';
   const run = busy ? ` · <b>updating (${st.state}${st.job?' job '+esc(st.job.job):''})…</b>` : st.state==='failed' ? ` · <span style="color:var(--bad)">last update failed${st.job?` (log ${esc(st.job.log)})`:''}</span>` : '';
-  const btn = st.available && !busy ? ` <button onclick="propStart()" title="Retrain the all-cell classifier from everyone's labels in this database (about 15–30 min); you can keep reviewing meanwhile">Update labels for all cells</button>` : '';
+  const btn = st.available && !busy ? ` <button onclick="propStart()" title="Retrain the all-cell classifier from the labels saved in this review file (about 8 min as a cluster job); you can keep reviewing meanwhile">Update labels for all cells</button>` : '';
   $('#prop').innerHTML = head + run + btn;
   if (propWas && !busy && st.state==='done') { toast('labels for all cells updated'); if (curSlide && level==='slides') openSlide(curSlide); }
   propWas = busy;

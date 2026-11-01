@@ -159,6 +159,27 @@ similar clusters.
 - Prefer **Skip**/**Unsure** over guessing. Notes are very welcome.
 - The progress line at the top left shows accepted clusters, cells covered and slides reviewed.
 
+### Labels for every cell ("Update labels for all cells")
+
+Your labels are saved immediately, but turning them into a label for *every* cell of the cohort is a separate
+computation. Click **Update labels for all cells** (left panel, under the progress line) whenever you want it
+refreshed, for example after a slide or a few clusters. It runs as a separate cluster job for about
+8 minutes (longer if the cluster is busy), and you can keep reviewing meanwhile; the left panel shows *updating…* and then *All cells: X% labelled ·
+updated <time>*. It uses the labels saved when you clicked, so click again later to include newer ones.
+
+What it does: a classifier learns from your labelled cells and accepted (or debris) clusters and labels all 70
+million cells. Cells you labelled keep your label; cells in an accepted cluster keep the cluster label; other
+cells get the classifier's label only if it is fairly sure (otherwise *unlabelled*). Then:
+
+- **Slide page → All cells on this slide:** the share of each label on the slide (reviews + classifier).
+- **Slide page → Cells to check:** cells whose label the classifier strongly disagrees with (a cell in an
+  accepted cluster that looks like another class, or a label you gave that the classifier finds inconsistent).
+  Relabel any that are wrong; if many come from one cluster, that cluster probably needs **Mixed → split**.
+- **Cluster page → model predicts:** what the classifier says about this cluster's cells.
+
+The classifier is only as good as the labels it is given: it needs at least two classes, and it is most useful
+once several clusters are accepted and a few hundred cells are labelled.
+
 ---
 
 ## 6. Finish a session
@@ -182,6 +203,7 @@ similar clusters.
 | Browser: *can't connect* | The tunnel window must stay open; check it shows no error, then reload |
 | Context view (double-click) is slow | The first view of a slide opens the whole-slide file (a few seconds); later views are fast |
 | The first *Label next* batch takes about 30 s | It loads the model's cell pool once per session; later batches take about 3 s |
+| *last update failed* (left panel) | Click **Update labels for all cells** again; if it fails again send Matthew the log path shown |
 | Other reviewers' labels are not shown | Each reviewer works in their own file, so reviews stay independent; Matthew merges them afterwards |
 
 ---
@@ -196,5 +218,9 @@ similar clusters.
   srun --account=free -c2 --mem=8G -t 30 bash -c 'source slurm/common.sh; \
     cytocluster review-merge outputs/full/review/reviewers/*.sqlite <run -o overrides>'
   ```
+- Labels for all cells from the merged main DB: `sbatch --account=free --cpus-per-task=8 --mem=64G --time=2:00:00
+  slurm/step.sbatch propagate <run -o overrides>` writes `outputs/<tag>/propagate/` (`labels.parquet` has one row
+  per cell: label, confidence, source, model label, suspect/label-issue flags). Full cohort: about 7.5 min, 50 GB. The button writes a reviewer's
+  results to `outputs/<tag>/propagate/<reviewer DB name>/` instead; delete those folders whenever you like.
 - Review a different run: `RUN_ARGS="-o run.tag=<tag> ..." bash slurm/review.sh 4`. Use a custom file with
   `REVIEW_DB=/path/file.sqlite`.
