@@ -208,10 +208,15 @@ active:                       # "Label next" queue in the review app (src/cytocl
   skip_labels: [debris_artifact, rbc]  # non-diagnostic classes: never queued, nor are their look-alikes or clusters
                               # marked Debris/artifact (junk) or labelled with one of these in the L1/L2 tabs
 
-propagate:
-  knn: 15
-  alpha: 0.9
-  min_confidence: 0.6
+propagate:                  # labels for every cell (`cytocluster propagate`, or "Update labels for all cells" in the app)
+  per_cluster: 200            # random cells of each accepted/junk cluster used as training examples of its label
+  cell_weight: 5.0            # weight of an individually reviewed cell relative to one cluster sample
+  C: 1.0                      # inverse L2 strength of the logistic regression
+  min_confidence: 0.6         # cells outside labelled clusters stay unlabelled below this model probability
+  suspect_p: 0.9              # flag cells of a labelled cluster that the model puts in another class this confidently
+  check_per_slide: 20         # flagged cells per slide listed for re-review
+  chunk: 1000000              # cells per prediction chunk (the embedding matrix stays memory-mapped)
+  job: {cpus: 8, mem: 64G, time: "2:00:00"}   # resources of the job the review app submits
 
 naming:
   conch_prompts: configs/taxonomy.yaml

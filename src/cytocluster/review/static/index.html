@@ -57,6 +57,7 @@
     </div>
     <div class="row" style="margin-top:6px">Reviewer <input id="who" size="10" placeholder="initials"></div>
     <div id="prog" class="mut" style="margin-top:6px"></div>
+    <div id="prop" class="mut" style="margin-top:4px"></div>
   </header>
   <div id="list"></div>
 </div>
@@ -76,6 +77,25 @@ const img = (id, cls='') => `<img src="/img/${encodeURIComponent(id)}.jpg" data-
 
 async function loadTaxonomy(){ taxonomy = (await api('/api/taxonomy')).classes; }
 async function progress(){ const p = await api('/api/progress'); $('#prog').textContent = `accepted L1 ${p.accepted.l1||0}/${p.clusters.l1||0} · L2 ${p.accepted.l2||0}/${p.clusters.l2||0} · cells covered ${p.cells_in_accepted_l2.toLocaleString()}`; }
+const when = ts => ts ? new Date(ts*1000).toLocaleString([], {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'}) : '';
+let propTimer = null, propWas = null;
+async function propStatus(){
+  let st; try { st = await api('/api/propagate'); } catch(e) { return; }
+  const busy = st.state==='pending' || st.state==='running', L = st.last;
+  const head = L ? `All cells: ${(L.labelled_frac*100).toFixed(0)}% labelled · updated ${when(L.finished)}` : 'All cells: not labelled yet';
+  const run = busy ? ` · <b>updating (${st.state}${st.job?' job '+esc(st.job.job):''})…</b>` : st.state==='failed' ? ` · <span style="color:var(--bad)">last update failed${st.job?` (log ${esc(st.job.log)})`:''}</span>` : '';
+  const btn = st.available && !busy ? ` <button onclick="propStart()" title="Retrain the all-cell classifier from everyone's labels in this database (about 15–30 min); you can keep reviewing meanwhile">Update labels for all cells</button>` : '';
+  $('#prop').innerHTML = head + run + btn;
+  if (propWas && !busy && st.state==='done') { toast('labels for all cells updated'); if (curSlide && level==='slides') openSlide(curSlide); }
+  propWas = busy;
+  clearTimeout(propTimer); if (busy) propTimer = setTimeout(propStatus, 30000);
+}
+async function propStart(){
+  try { await post('/api/propagate', {}); toast('update submitted — keep reviewing; results appear here when done'); }
+  catch(e) { toast('could not start: ' + e.message.slice(0, 200)); }
+  propStatus();
+}
+const predRows = (rows, n) => rows.filter(r => r.label!=null).slice(0, n).map(r => `${esc(r.label)} ${(r.frac*100).toFixed(r.frac<0.01?1:0)}%`).join(' · ');
 const TABS = ['l1','l2','rare','al','slides'];
 function setLevel(l){ level=l; for (const t of TABS) $('#t-'+t).classList.toggle('on', t===l); loadList(); }
 async function loadList(){
@@ -96,6 +116,7 @@ async function openCluster(id){
   $('#main').innerHTML = `
     <h2>${esc(id)} <span class="mut" style="font-size:14px">${d.size.toLocaleString()} cells · ${d.n_slides} slides · slide entropy ${(+d.slide_entropy).toFixed(2)}${d.jaccard!=null?` · stability ${(+d.jaccard).toFixed(2)}`:''}${d.positive_enrichment!=null?` · ${(+d.positive_enrichment).toFixed(1)}× in known-positive slides`:''}${d.atypia_enrichment!=null?` · atypia top-1% ×${(+d.atypia_enrichment).toFixed(1)}`:''}</span></h2>
     <div class="mut">${esc(d.signature)}${sug?` &nbsp;|&nbsp; CONCH suggests${d.name_status==='validated'?'':' (unvalidated)'}: ${sug}`:''}${d.proxy_counts?` &nbsp;|&nbsp; proxy labels: ${esc(d.proxy_counts)}`:''}</div>
+    ${d.predicted?`<div class="mut" title="what the all-cell classifier (updated ${esc(when(d.predicted.finished))}) predicts for the ${fmtN(d.predicted.n)} cells of this cluster">model predicts: ${predRows(d.predicted.rows, 5)}</div>`:''}
     <h3>Typical</h3><div class="grid">${ex('typical')}</div>
     <h3>Boundary (closest to other clusters)</h3><div class="grid">${ex('boundary')}</div>
     <h3>Outliers</h3><div class="grid">${ex('outlier')}</div>
@@ -242,6 +263,10 @@ async function openSlide(uid){
         <div style="max-height:46vh; overflow:auto"><table class="comp"><tr><th>cluster</th><th>label</th><th>cells</th><th>share</th><th>×</th></tr>${comp}</table></div></div>
     </div>
     <div id="sc"></div>
+    ${d.predicted?`<h3>All cells on this slide <span class="mut" style="text-transform:none">(reviews + model, updated ${esc(when(d.predicted.finished))})</span></h3>
+      <table class="comp"><tr><th>label</th><th>cells</th><th>share</th></tr>${d.predicted.rows.map(r => `<tr><td>${r.label!=null?esc(r.label):'<span class="mut">unlabelled (model unsure)</span>'}</td><td>${fmtN(r.n)}</td><td>${(r.frac*100).toFixed(1)}%</td></tr>`).join('')}</table>`:''}
+    ${d.check&&d.check.length?`<h3>Cells to check (${d.check.length}) <span class="mut" style="text-transform:none">— the model disagrees with their label; relabel any that are wrong</span></h3>
+      <div class="grid">${d.check.map(c => `<figure class="card">${img(c.cell_id)}<span class="why">${esc(c.label)} → model: ${esc(c.model_label)} ${(c.model_confidence*100).toFixed(0)}%</span><br>${esc(c.l2||'')}</figure>`).join('')}</div>`:''}
     <h3>Candidates on this slide (${d.candidates.length})</h3>
     <div class="grid" id="scand">${d.candidates.map(c => `<figure class="card">${img(c.cell_id)}<span class="why">${esc(c.why||'')}</span><br>${esc(c.l2||'')}</figure>`).join('') || '<span class="mut">none</span>'}</div>
     <h3>Label next from this slide</h3>
@@ -321,7 +346,7 @@ function ctxMark(x, y){
   g.strokeStyle = '#dc2626'; g.lineWidth = 2; g.beginPath(); g.arc(x*cv.width, y*cv.height, 7, 0, 7); g.stroke();
 }
 async function ctxLabel(id){ const l = $('#clab').value; await labelCells([id], l, 'context'); toast(`labelled ${id} as ${l}`); closeCtx(); }
-loadTaxonomy().then(loadList);
+loadTaxonomy().then(loadList); propStatus();
 </script>
 </body>
 </html>

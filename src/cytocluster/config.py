@@ -61,5 +61,12 @@ def review_db(cfg: DictConfig) -> str:
     return cfg.review.get("db") or str(outputs_dir(cfg, "review") / "review.sqlite")
 
 
+def propagate_dir(cfg: DictConfig) -> Path:
+    """All-cell labels from the project review DB go to ``propagate/``; a reviewer's own DB (``review.db``) to
+    ``propagate/<db name>/``, so reviewers updating labels at the same time do not overwrite each other."""
+    d = outputs_dir(cfg, "propagate")
+    return d if not cfg.review.get("db") else outputs_dir(cfg, "propagate", Path(cfg.review.db).stem)
+
+
 def to_yaml(cfg: DictConfig) -> str:
     return OmegaConf.to_yaml(cfg)

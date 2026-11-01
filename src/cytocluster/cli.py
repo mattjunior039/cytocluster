@@ -24,7 +24,7 @@ import numpy as np
 import pandas as pd
 import typer
 
-from cytocluster.config import load_config, outputs_dir, review_db, to_yaml
+from cytocluster.config import load_config, outputs_dir, propagate_dir, review_db, to_yaml
 from cytocluster.utils.common import (
     array_slice,
     atomic_write_parquet,
@@ -766,6 +766,27 @@ def review_build(config: str = ConfigOpt, overrides: list[str] = OverOpt):
     typer.echo(f"bundle -> {p}")
 
 
+def _propagate_launcher(cfg, config, overrides) -> dict:
+    """How the review app runs ``propagate`` with this server's config/DB: a SLURM job when sbatch is available,
+    otherwise a child process."""
+    import sys
+
+    args = ["propagate", *(["-c", str(Path(config).resolve())] if config else [])]
+    for o in overrides or []:
+        args += ["-o", o]
+    local = [sys.executable, "-m", "cytocluster", *args]
+    project = Path(os.environ.get("PROJECT") or Path(__file__).resolve().parents[2])
+    step, job = project / "slurm" / "step.sbatch", cfg.propagate.get("job") or {}
+    d = propagate_dir(cfg)
+    submit = None
+    if shutil.which("sbatch") and step.exists():
+        acct = os.environ.get("SLURM_JOB_ACCOUNT") or os.environ.get("SBATCH_ACCOUNT") or "free"
+        submit = ["sbatch", "--parsable", f"--account={acct}", f"--cpus-per-task={job.get('cpus', 8)}",
+                  f"--mem={job.get('mem', '64G')}", f"--time={job.get('time', '2:00:00')}", "--job-name=cc_propagate",
+                  f"--output={d}/job_%j.out", str(step), *args]
+    return {"dir": str(d), "submit": submit, "local": local}
+
+
 @app.command("review-serve")
 def review_serve(config: str = ConfigOpt, overrides: list[str] = OverOpt):
     """Serve the review app on review.host:review.port (localhost; tunnel with ssh -L 8765:localhost:8765)."""
@@ -777,7 +798,8 @@ def review_serve(config: str = ConfigOpt, overrides: list[str] = OverOpt):
     r = cfg.review
     a = create_app(str(outputs_dir(cfg, "review", "bundle")), review_db(cfg), _taxonomy_path(cfg), r.purity_accept_lower,
                    r.purity_reject_upper, int(r.purity_sample), dict(cfg.get("active", None) or {}),
-                   str(outputs_dir(cfg, "crops")), str(outputs_dir(cfg, "manifest") / "manifest.parquet"))
+                   str(outputs_dir(cfg, "crops")), str(outputs_dir(cfg, "manifest") / "manifest.parquet"),
+                   _propagate_launcher(cfg, config, overrides))
     typer.echo(f"open http://{r.host}:{r.port}")
     uvicorn.run(a, host=r.host, port=int(r.port), log_level="warning")
 
@@ -820,32 +842,50 @@ def review_merge(src: list[str] = typer.Argument(..., help="reviewers' review.sq
 
 @app.command()
 def propagate(config: str = ConfigOpt, overrides: list[str] = OverOpt):
-    """Spread accepted cluster labels + individual cell labels over the kNN graph; flag likely label errors."""
-    from cytocluster.propagate.labels import label_issues
-    from cytocluster.propagate.labels import propagate as _prop
-    from cytocluster.review.app import export_labels
+    """Labels for every cell from the review DB: reviewed cells + accepted/junk clusters train a linear classifier
+    on the batch embeddings, streamed over all cells; flags likely label errors for re-review."""
+    import time
+
+    from cytocluster.propagate.allcells import label_all_cells
+    from cytocluster.review.active import ARTIFACT
+    from cytocluster.review.app import export_labels, junk_clusters
 
     cfg, _ = _setup("propagate", config, overrides)
+    t0, db, d = time.time(), review_db(cfg), propagate_dir(cfg)
     cells, Z = _batch_outputs(cfg)
-    Z = load_l2norm(Z)
-    cl = pd.read_parquet(outputs_dir(cfg, "cluster") / "cells.parquet")
-    cluster_labels, cell_labels = export_labels(review_db(cfg))
+    import pyarrow.parquet as pq
+
+    cp = outputs_dir(cfg, "cluster") / "cells.parquet"
+    meta = pd.read_parquet(cp, columns=[c for c in ("cell_id", "slide_uid", "l2") if c in pq.read_schema(cp).names])
+    if len(meta) != len(cells) or not cells.cell_id.iloc[:: max(1, len(cells) // 10000)].astype(str).equals(
+            meta.cell_id.iloc[:: max(1, len(meta) // 10000)].astype(str)):
+        raise typer.BadParameter("cluster/cells.parquet is not row-aligned with the batch embeddings")
+    del cells
+    if "slide_uid" not in meta:
+        meta["slide_uid"] = meta.cell_id.astype(str).str.rsplit("_", n=1).str[0]
+    cluster_labels, cell_labels = export_labels(db)
+    for c in junk_clusters(db):
+        cluster_labels.setdefault(c, ARTIFACT)
     # accepted L1 labels apply to their L2 children unless the child has its own label
-    l2_lab = {c: cluster_labels.get(c, cluster_labels.get(c.split(".")[0])) for c in cl.l2.unique()}
+    l2_lab = {c: cluster_labels.get(c, cluster_labels.get(c.split(".")[0])) for c in meta.l2.astype(str).unique()}
     l2_lab = {k: v for k, v in l2_lab.items() if v is not None}
     if not l2_lab and not cell_labels:
-        raise typer.BadParameter("no accepted labels in the review DB yet")
-    out = _prop(Z, cl.cell_id, cl.l2, l2_lab, cell_labels, cfg)
-    reviewed = np.flatnonzero(out.source.ne("propagated").to_numpy() & out.label.notna().to_numpy())
-    out["label_issue"] = False
-    try:
-        if len(reviewed) > 50:
-            iss = label_issues(Z[reviewed], out.label.to_numpy()[reviewed].astype(str), cfg.run.seed)
-            out.loc[reviewed[iss], "label_issue"] = True
-    except ImportError:
-        log.warning("cleanlab not installed: skipping label-issue detection")
-    atomic_write_parquet(out, outputs_dir(cfg, "propagate") / "labels.parquet")
-    typer.echo(out.groupby(["source"]).label.value_counts().to_string())
+        raise typer.BadParameter(f"no accepted cluster labels or cell labels in {db} yet")
+    p = cfg.propagate
+    out, tables, summary = label_all_cells(
+        Z, meta, l2_lab, cell_labels, per_cluster=int(p.per_cluster), cell_weight=float(p.cell_weight), C=float(p.C),
+        min_confidence=float(p.min_confidence), suspect_p=float(p.suspect_p), check_per_slide=int(p.check_per_slide),
+        chunk=int(p.chunk), seed=int(cfg.run.seed))
+    atomic_write_parquet(out, d / "labels.parquet")
+    for k, t in tables.items():
+        atomic_write_parquet(t, d / f"{k}.parquet")
+    status = {"state": "done", "finished": time.time(), "seconds": round(time.time() - t0, 1), "db": db,
+              "job": os.environ.get("CC_PROPAGATE_JOB") or os.environ.get("SLURM_JOB_ID"), **summary}
+    tmp = d / "status.json.tmp"
+    tmp.write_text(json.dumps(status, indent=1))
+    tmp.replace(d / "status.json")
+    typer.echo(json.dumps({k: status[k] for k in ("n_cells", "labelled_frac", "by_source", "label_counts",
+                                                  "cv_reviewed_cells", "n_suspect", "n_label_issues", "seconds")}))
 
 
 @app.command()

@@ -35,7 +35,7 @@ def pipeline(tmp_path, monkeypatch):
           "cluster.subsample=60", "cluster.max_per_slide=30",
           "rare.min_l1_size=10", "rare.knn=5", "rare.top_frac=0.1",
           "review.purity_sample=10", "review.exemplars_typical=4", "review.exemplars_boundary=2",
-          "propagate.knn=5"]
+          "propagate.per_cluster=20"]
     args = [x for o in ov for x in ("-o", o)]
     runner = CliRunner()
 
@@ -44,6 +44,7 @@ def pipeline(tmp_path, monkeypatch):
         assert r.exit_code == 0, r.output
         return r.output
 
+    run.overrides = ov
     return run, tmp_path / "proj" / "outputs" / "e2e"
 
 
@@ -88,8 +89,12 @@ def test_full_pipeline(pipeline, monkeypatch):
     assert set(pd.read_csv(out / "review" / "al_sim" / "l2.csv").strategy) >= {"random", "hybrid"}
     run("propagate")
     lab = pd.read_parquet(out / "propagate" / "labels.parquet")
-    assert len(lab) == n_cells and lab.label.notna().mean() > 0.4
-    assert {"cluster", "propagated"} & set(lab.source)
+    assert len(lab) == n_cells and lab.label.notna().mean() > 0.4 and lab.cell_id.equals(cl.cell_id)
+    assert "cluster_review" in set(lab.source) and lab.model_label.notna().all()
+    st = json.loads((out / "propagate" / "status.json").read_text())
+    assert st["state"] == "done" and st["n_cells"] == n_cells
+    assert pd.read_parquet(out / "propagate" / "slide_labels.parquet").n.sum() == n_cells
+    _exercise_propagate_button(out, bundle, db, run)
     # a combined-encoder variant shares crops/embeddings but writes its own downstream outputs
     v = ("-o", "embed.name=cytofm+alt", "-o", "run.variant=combo")
     run("embed", "-o", "embed.name=alt", "-o", "embed.fov_um=48")
@@ -211,6 +216,49 @@ def _exercise_app(out, bundle):
     assert np.isfinite(st["lower"])
     assert client.get("/api/slides").status_code == 404            # no slide tables yet
     return db
+
+
+def _exercise_propagate_button(out, bundle, db, run):
+    """"Update labels for all cells": the app starts `propagate` for its DB (a child process here: no SLURM) and
+    serves the results on the slide and cluster pages once it finishes."""
+    import time
+
+    from fastapi.testclient import TestClient
+
+    from cytocluster.cli import _propagate_launcher
+    from cytocluster.config import PACKAGE_ROOT, load_config, propagate_dir
+
+    cfg = load_config(None, run.overrides)
+    launcher = {**_propagate_launcher(cfg, None, run.overrides), "submit": None}
+    assert launcher["dir"] == str(propagate_dir(cfg)) == str(out / "propagate")
+    tax = str(PACKAGE_ROOT / "configs" / "taxonomy.yaml")
+    c = TestClient(create_app_with(bundle, db, tax, launcher))
+    st = c.get("/api/propagate").json()
+    assert st["available"] and st["state"] == "done" and st["last"]["n_cells"] > 0
+    uid = c.get("/api/slides").json()["slides"][0]["slide_uid"]
+    s = c.get(f"/api/slide/{uid}").json()
+    assert abs(sum(r["frac"] for r in s["predicted"]["rows"]) - 1) < 1e-6 and isinstance(s["check"], list)
+    l2 = s["composition"][0]["l2"]
+    assert c.get(f"/api/cluster/{l2}").json()["predicted"]["n"] == int(
+        (pd.read_parquet(out / "cluster" / "cells.parquet").l2 == l2).sum())
+    before = st["last"]["finished"]
+    st = c.post("/api/propagate", headers={"X-Reviewer": "MF"}).json()
+    assert st["state"] in ("running", "done") and st["job"]["job"].startswith("local-")
+    assert c.post("/api/propagate").json()["job"] == st["job"]      # no second run while one is active
+    for _ in range(600):
+        st = c.get("/api/propagate").json()
+        if st["state"] not in ("pending", "running"):
+            break
+        time.sleep(0.5)
+    assert st["state"] == "done", open(st["job"]["log"]).read()
+    assert st["last"]["job"] == st["job"]["job"] and st["last"]["finished"] > before
+    assert TestClient(create_app_with(bundle, db, tax, None)).get("/api/propagate").json()["available"] is False
+
+
+def create_app_with(bundle, db, tax, launcher):
+    from cytocluster.review.app import create_app
+
+    return create_app(str(bundle), str(db), tax, propagate=launcher)
 
 
 def _check_slides(out, bundle, db, run):

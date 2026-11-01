@@ -19,7 +19,9 @@ import io
 import json
 import os
 import sqlite3
+import subprocess
 import time
+import uuid
 from pathlib import Path
 
 import pandas as pd
@@ -96,7 +98,9 @@ def cell_labels(store: Store, answered: bool = False) -> dict:
 
 def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: float = 0.80,
                reject_upper: float = 0.60, batch_n: int = 30, active: dict | None = None,
-               crops_dir: str | None = None, manifest_path: str | None = None):
+               crops_dir: str | None = None, manifest_path: str | None = None, propagate: dict | None = None):
+    """``propagate``: {"dir": all-cell label outputs of this DB, "submit": sbatch argv (or None), "local": argv run as
+    a child process when there is no scheduler} for the "Update labels for all cells" button."""
     from fastapi import Body, FastAPI, HTTPException, Request
     from fastapi.responses import FileResponse, JSONResponse, Response
 
@@ -118,6 +122,7 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
     queue = load_queue(b, active)
     slides = SlideReader(b, crops_dir, manifest_path) if (b / "slides.parquet").exists() else None
     app = FastAPI(title="CytoCluster review", docs_url=None, redoc_url=None)
+    prop = PropagateRunner(propagate)
 
     def reviewer(req: Request) -> str:
         return req.headers.get("X-Reviewer") or req.query_params.get("reviewer") or os.environ.get("USER", "unknown")
@@ -193,6 +198,7 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
         d["history"] = store.query("SELECT * FROM cluster_label WHERE cluster=? ORDER BY ts", (cid,))
         d["flags"] = store.query("SELECT * FROM flag WHERE cluster=? ORDER BY ts", (cid,))
         d["purity"] = purity_state(cid)
+        d["predicted"] = prop.cluster(cid, d.get("children") if lvl == "l1" else [cid])
         return JSONResponse(d)
 
     @app.post("/api/cluster/{cid}/label")
@@ -331,7 +337,8 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
         rv = store.query("SELECT * FROM slide_review WHERE slide_uid=? ORDER BY ts", (uid,))
         pool = int((queue.slide_of() == uid).sum()) if queue is not None else 0
         return {"slide": _clean(sr.slides.loc[uid].to_dict()), "composition": [_clean(d) for d in comp.to_dict("records")],
-                "candidates": [_clean(d) for d in cand.to_dict("records")], "reviews": rv, "al_pool": pool}
+                "candidates": [_clean(d) for d in cand.to_dict("records")], "reviews": rv, "al_pool": pool,
+                **prop.slide(uid)}
 
     @app.get("/api/slide/{uid}/cells")
     def slide_cells(uid: str, l2: str = "", n: int = 48, seed: int = 0):
@@ -389,6 +396,24 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
             raise HTTPException(404, cell_id)
         return Response(data, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
 
+    @app.get("/api/propagate")
+    def propagate_status():
+        return prop.status()
+
+    @app.post("/api/propagate")
+    def propagate_start(req: Request):
+        st = prop.status()
+        if st["state"] in ("pending", "running"):
+            return st
+        if not st["available"]:
+            raise HTTPException(400, "updating labels is not available on this server")
+        try:
+            prop.start()
+        except Exception as e:  # noqa: BLE001 - scheduler refused the job
+            raise HTTPException(500, f"could not start the update: {e}") from e
+        store.exec("INSERT INTO audit VALUES (?,?,?,?)", (time.time(), reviewer(req), "propagate", json.dumps(prop.job)))
+        return prop.status()
+
     @app.get("/api/export")
     def export():
         buf = io.StringIO()
@@ -409,6 +434,105 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
 
     app.state.store = store
     return app
+
+
+class PropagateRunner:
+    """Starts ``cytocluster propagate`` for this review DB (a SLURM job, or a child process without a scheduler),
+    tracks it, and serves its results (``status.json`` + summary tables, reloaded when they change)."""
+
+    def __init__(self, cfg: dict | None):
+        cfg = cfg or {}
+        self.dir = Path(cfg["dir"]) if cfg.get("dir") else None
+        self.submit, self.local = cfg.get("submit"), cfg.get("local")
+        self.job: dict = {}
+        self._proc = None
+        self._key, self._res = None, None
+        jf = self.dir / "current_job.json" if self.dir else None
+        if jf and jf.exists() and not str(json.loads(jf.read_text()).get("job", "")).startswith("local-"):
+            self.job = json.loads(jf.read_text())   # a SLURM job submitted before this server restarted
+
+    def results(self) -> dict | None:
+        st = self.dir / "status.json" if self.dir else None
+        if st is None or not st.exists():
+            return None
+        key = st.stat().st_mtime_ns
+        if key != self._key:
+            rd = lambda k: pd.read_parquet(self.dir / f"{k}.parquet") if (self.dir / f"{k}.parquet").exists() \
+                else pd.DataFrame()  # noqa: E731
+            self._res = {"status": json.loads(st.read_text()), "slide_labels": rd("slide_labels"),
+                         "cluster_model": rd("cluster_model"), "check": rd("check")}
+            self._key = key
+        return self._res
+
+    def _queue_state(self) -> str | None:
+        job = str(self.job.get("job", ""))
+        if self._proc is not None:
+            return "running" if self._proc.poll() is None else None
+        try:
+            r = subprocess.run(["squeue", "-h", "-j", job, "-o", "%T"], capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.TimeoutExpired):
+            return "running"   # cannot tell; assume still going
+        st = r.stdout.strip().lower() if r.returncode == 0 else ""
+        return None if not st or st in ("completed", "failed", "cancelled", "timeout") else (
+            "pending" if st == "pending" else "running")
+
+    def status(self) -> dict:
+        r = self.results()
+        last = r["status"] if r else None
+        state = "done" if last else "none"
+        if self.job and not (last and str(last.get("job")) == str(self.job["job"])
+                             and last.get("finished", 0) >= self.job["ts"]):
+            q = self._queue_state()
+            state = q or "failed"
+        return {"available": bool(self.dir and (self.submit or self.local)), "state": state, "job": self.job or None,
+                "last": last}
+
+    def start(self):
+        self.dir.mkdir(parents=True, exist_ok=True)
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("SLURM_", "SBATCH_"))}
+        if self.submit:
+            r = subprocess.run(self.submit, capture_output=True, text=True, timeout=60, env=env)
+            if r.returncode:
+                raise RuntimeError((r.stderr or r.stdout).strip()[-500:])
+            job = r.stdout.strip().split(";")[0]
+            self.job, self._proc = {"job": job, "ts": time.time(), "log": str(self.dir / f"job_{job}.out")}, None
+        else:
+            job = f"local-{uuid.uuid4().hex[:8]}"
+            log_path = self.dir / f"job_{job}.out"
+            with open(log_path, "w") as fh:
+                self._proc = subprocess.Popen(self.local, stdout=fh, stderr=subprocess.STDOUT,
+                                              env={**env, "CC_PROPAGATE_JOB": job})
+            self.job = {"job": job, "ts": time.time(), "log": str(log_path)}
+        (self.dir / "current_job.json").write_text(json.dumps(self.job))
+
+    def slide(self, uid: str) -> dict:
+        r = self.results()
+        if not r:
+            return {"predicted": None, "check": []}
+        sl, ck = r["slide_labels"], r["check"]
+        pr = sl[sl.slide_uid == uid] if len(sl) else sl
+        ck = ck[ck.slide_uid == uid] if len(ck) else ck
+        clean = lambda df: [{k: (None if isinstance(v, float) and v != v else v) for k, v in d.items()}  # noqa: E731
+                            for d in df.to_dict("records")]
+        return {"predicted": {"finished": r["status"].get("finished"), "rows": clean(pr.drop(columns="slide_uid"))},
+                "check": clean(ck)}
+
+    def cluster(self, cid: str, l2s: list | None) -> dict | None:
+        r = self.results()
+        if not r or not len(r["cluster_model"]) or not l2s:
+            return None
+        cm = r["cluster_model"]
+        g = cm[cm.l2.astype(str).isin([str(x) for x in l2s])].groupby("label", dropna=False).n.sum()
+        g = g.sort_values(ascending=False)
+        tot = int(g.sum())
+        return {"finished": r["status"].get("finished"), "n": tot,
+                "rows": [{"label": None if pd.isna(k) else k, "n": int(v), "frac": v / tot} for k, v in g.items()]}
+
+
+def junk_clusters(db_path: str) -> list[str]:
+    """Clusters whose latest decision is Debris/artifact."""
+    lab = latest_cluster_labels(Store(db_path))
+    return lab[lab.status == "junk"].cluster.astype(str).tolist() if len(lab) else []
 
 
 def export_labels(db_path: str) -> tuple[dict, dict]:
