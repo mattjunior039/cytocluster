@@ -78,33 +78,39 @@ may ask for your password once or twice, then shows nothing: that is correct. Le
 
 ### 3c. Open the app
 
-Go to **http://localhost:8765** in Chrome, Edge, Firefox or Safari. Type your **initials** in the *Reviewer* box
-at the top left. Every decision is recorded with them.
+Go to **http://localhost:8765** in Chrome, Edge, Firefox or Safari. Type your **initials** in the box at the top
+left, next to *CytoCluster* (it is outlined in amber until you do). Every decision is recorded with them.
+
+The left panel has four tabs: **Slides** (opens by default), **Clusters**, **Candidates** and **Label next**. Its
+bottom shows your progress and the **Update labels for all cells** button. Class menus show readable names
+grouped by category, remember the class you used last, and end with **＋ New class…** for adding a class.
 
 ---
 
 ## 4. Review slide by slide (main workflow)
 
-Open the **Slides** tab. The left column lists the slides; sort it by **atypia** (slides with the most
-high-atypia cells first, the default), **rare**, **size**, **to do** (not yet reviewed) or **id**. Click a slide.
+The **Slides** tab lists the slides; sort it by **most atypical** (slides with the most high-atypia cells
+first, the default), **most outliers**, **largest**, **not reviewed first** or **slide id**. Click a slide.
 
 For each slide:
 
-The label bar at the top of the slide page applies to whatever cells you have selected on that page: click
+The label bar at the top of the slide page (it stays visible as you scroll) applies to whatever cells you have selected on that page: click
 cells to select them (blue outline; click again to unselect), choose a class in the menu and click **Label
 selected cells**, or click **Artifact** for junk.
 
 1. **Overview.** The slide thumbnail shows where cells are. Red dots mark the candidate (rare or atypical)
-   cells; **show all cells** switches to a sample of all cells, and clicking a cluster row shows that cluster's
-   cells in blue.
+   cells; the **Candidates / All cells** switch under it toggles to a sample of all cells, and clicking a
+   cluster row shows that cluster's cells in blue.
 2. **Composition table.** One row per cluster present on the slide: its label (or the automatic name with a
    *?*), how many cells, the share of the slide and **×** = enrichment, how much more common it is here than in
    the cohort (**red** = at least 2×). Red rows are the first place to look.
 3. **Click a cluster row** to see 48 random cells from that cluster *on this slide* (**another sample** for
    more). Select the cells that are one cell type and label them. To label the whole cluster (every slide),
-   click **open cluster** (section 5).
+   click **open cluster →** (section 5).
 4. **Candidates on this slide.** The slide's most unusual and highest-atypia cells, with the reason each was
    picked. Select and label them the same way.
+   Once *Update labels for all cells* has run, two collapsed sections appear below the candidates: **Cells to
+   check** and **Labels for all cells on this slide** (section 5). Click them to expand.
 5. **Label next from this slide** (optional). Batches of cells from this slide that the model learns most from;
    there you also have **Select all**, **Agree with model** and **Unsure**. Label as many or as few as you like.
 6. **Slide impression.** Choose NILM, ASC-US, LSIL, ASC-H, HSIL, SCC, AGC, Unsatisfactory or Unsure, add a note
@@ -117,16 +123,18 @@ position on the slide thumbnail. From there you can label the cell, open its sli
 
 ---
 
-## 5. Cluster tabs (labels that cover the whole cohort)
+## 5. Clusters tab (labels that cover the whole cohort)
 
 Labelling a cluster labels every cell in it, across all slides, so this is the fastest way to cover the data. Do it
 whenever a cluster is clearly one cell type, for example after seeing it on several slides.
 
-### L1 tab (13 broad clusters) and L2 tab (122 fine clusters)
+### Broad (L1, 13 clusters) and Fine (L2, 122 clusters)
 
-Click a cluster. You'll see **Typical** cells, **Boundary** cells (closest to other clusters), **Outliers**, its
-size, number of slides and median measurements. Flags: **1-slide** (one slide dominates the cluster) and
-**unstable** (the cluster changed between re-runs). Then choose:
+Switch between the two levels with the **Broad (L1) / Fine (L2)** toggle at the top of the list. Click a cluster.
+You'll see its size, number of slides and its most distinctive features (e.g. *nucleus size ↑*), then **Typical**
+cells, **Boundary** cells (closest to other clusters) and **Outliers**. Median measurements, stability and
+enrichment are under **Details** at the bottom. Flags: **1 slide** (one slide dominates the cluster) and
+**unstable** (the cluster changed between re-runs). Then choose in the label bar at the top:
 
 | Button | Use when |
 |---|---|
@@ -135,47 +143,50 @@ size, number of slides and median measurements. Flags: **1-slide** (one slide do
 | **Debris/artifact** | Debris, RBCs, bubbles, blur, empty glass. Also hides these cells from *Label next* |
 | **Skip** | Can't decide |
 
-If a class is missing, type it into **new class…** and click **add**.
+If a class is missing, choose **＋ New class…** at the bottom of the class menu and type its name.
 
 ### Purity check (turns a proposal into an accepted label, about 1 minute)
 
 After **Propose label**, click **Load random batch** (30 random cells from the cluster). Click every cell that
-**does not** match the label (it turns red), then **Submit batch**. The app reports **accept** (final; needs about
-29 of 30 to agree), **split** (too mixed) or **more** (load another batch). Because the cells are random, this is
+**does not** match the label (it turns red), then **Submit batch**. The app reports **accepted** (final; needs about
+29 of 30 to agree), **likely mixed** (split or relabel) or **needs more votes** (load another batch). Because the cells are random, this is
 an honest estimate of the cluster's purity.
 
-An accepted L1 label covers its L2 children unless you label a child differently. **Nearest clusters** jumps to
-similar clusters.
+An accepted L1 label covers its L2 children unless you label a child differently. **Sub-clusters** and **Nearest clusters**
+jump to related clusters; the small **⇄** next to a nearest cluster flags that the two should be merged.
 
 ### Other tabs
 
-- **Candidates:** the rare/atypical candidate cells of the whole cohort (same actions as on a slide).
-- **Label next:** active-learning batches across all slides. The first 40 labels show typical cells; afterwards
-  the left panel shows the model's cross-validated accuracy, which rises as you label.
+- **Candidates:** the rare/atypical candidate cells of the whole cohort. Select cells, then **Label selected** or
+  **Artifact** (which also hides look-alike candidates).
+- **Label next:** active-learning batches across all slides. Select cells, then **Label selected**, **Agree with
+  model**, **Artifact** or **Unsure**; **Select all** and **Skip batch** are on the right of the bar. The first 40
+  labels show typical cells; afterwards the left panel shows the model's cross-validated accuracy, which rises
+  as you label. Hover over a cell for its size and N:C ratio.
 
 ### Tips
 
-- Cell images are 48 µm across; hover to see the cell ID (for notes inside the app only).
+- Cell images are 48 µm across; hover to see the cell ID (for notes inside the app only). Labelled cells fade out.
 - Prefer **Skip**/**Unsure** over guessing. Notes are very welcome.
-- The progress line at the top left shows accepted clusters, cells covered and slides reviewed.
+- The bottom of the left panel shows accepted clusters, cells covered and slides reviewed.
 
 ### Labels for every cell ("Update labels for all cells")
 
 Your labels are saved immediately, but turning them into a label for *every* cell of the cohort is a separate
-computation. Click **Update labels for all cells** (left panel, under the progress line) whenever you want it
+computation. Click **Update labels for all cells** (bottom of the left panel) whenever you want it
 refreshed, for example after a slide or a few clusters. It runs as a separate cluster job for about
-8 minutes (longer if the cluster is busy), and you can keep reviewing meanwhile; the left panel shows *updating…* and then *All cells: X% labelled ·
-updated <time>*. It uses the labels saved when you clicked, so click again later to include newer ones.
+8 minutes (longer if the cluster is busy), and you can keep reviewing meanwhile; the bottom of the left panel shows *Updating…* and then *All cells: X% labelled ·
+<time>*. It uses the labels saved when you clicked, so click again later to include newer ones.
 
 What it does: a classifier learns from your labelled cells and accepted (or debris) clusters and labels all 70
 million cells. Cells you labelled keep your label; cells in an accepted cluster keep the cluster label; other
 cells get the classifier's label only if it is fairly sure (otherwise *unlabelled*). Then:
 
-- **Slide page → All cells on this slide:** the share of each label on the slide (reviews + classifier).
-- **Slide page → Cells to check:** cells whose label the classifier strongly disagrees with (a cell in an
+- **Slide page → Labels for all cells on this slide** (collapsed; click to open): the share of each label on the slide (reviews + classifier).
+- **Slide page → Cells to check** (collapsed; click to open): cells whose label the classifier strongly disagrees with (a cell in an
   accepted cluster that looks like another class, or a label you gave that the classifier finds inconsistent).
   Relabel any that are wrong; if many come from one cluster, that cluster probably needs **Mixed → split**.
-- **Cluster page → model predicts:** what the classifier says about this cluster's cells.
+- **Cluster page → Model predicts** (under the title): what the classifier says about this cluster's cells.
 
 The classifier is only as good as the labels it is given: it needs at least two classes, and it is most useful
 once several clusters are accepted and a few hundred cells are labelled.
@@ -203,7 +214,7 @@ once several clusters are accepted and a few hundred cells are labelled.
 | Browser: *can't connect* | The tunnel window must stay open; check it shows no error, then reload |
 | Context view (double-click) is slow | The first view of a slide opens the whole-slide file (a few seconds); later views are fast |
 | The first *Label next* batch takes about 30 s | It loads the model's cell pool once per session; later batches take about 3 s |
-| *last update failed* (left panel) | Click **Update labels for all cells** again; if it fails again send Matthew the log path shown |
+| *Last update failed* (bottom left) | Click **Update labels for all cells** again; if it fails again hover over the message and send Matthew the log path shown |
 | Other reviewers' labels are not shown | Each reviewer works in their own file, so reviews stay independent; Matthew merges them afterwards |
 
 ---

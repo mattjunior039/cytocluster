@@ -2,90 +2,207 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CytoCluster review</title>
 <style>
-  :root { --bg:#fafafa; --fg:#222; --mut:#777; --acc:#2563eb; --ok:#16a34a; --warn:#d97706; --bad:#dc2626; }
-  * { box-sizing: border-box; }
-  body { margin:0; font:14px/1.4 -apple-system, Segoe UI, Roboto, sans-serif; color:var(--fg); background:var(--bg); display:flex; height:100vh; }
-  #side { width:330px; border-right:1px solid #ddd; overflow:auto; background:#fff; }
-  #side header { padding:10px; border-bottom:1px solid #eee; position:sticky; top:0; background:#fff; }
-  #main { flex:1; overflow:auto; padding:16px 22px; }
-  .cl { padding:6px 10px; border-bottom:1px solid #f0f0f0; cursor:pointer; }
-  .cl:hover { background:#f4f7ff; } .cl.sel { background:#e8efff; }
-  .cl .meta { color:var(--mut); font-size:12px; }
-  .pill { display:inline-block; padding:0 6px; border-radius:9px; font-size:11px; margin-left:4px; background:#eee; }
-  .accepted { background:#dcfce7; color:#166534; } .proposed { background:#fef3c7; color:#92400e; }
-  .mixed,.junk { background:#fee2e2; color:#991b1b; }
-  .grid { display:flex; flex-wrap:wrap; gap:6px; margin:6px 0 14px; }
-  .grid img { width:150px; height:150px; border:3px solid transparent; border-radius:4px; cursor:pointer; background:#eee; }
-  .grid img.off { border-color:var(--bad); opacity:.6; }
-  h2 { margin:4px 0; } h3 { margin:14px 0 4px; font-size:14px; text-transform:uppercase; color:var(--mut); }
-  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
-  button { padding:5px 10px; border:1px solid #ccc; background:#fff; border-radius:4px; cursor:pointer; }
+  :root { --bg:#f6f7f9; --card:#fff; --fg:#111827; --mut:#6b7280; --line:#e5e7eb; --acc:#2563eb; --accbg:#eff4ff;
+          --ok:#15803d; --okbg:#dcfce7; --warn:#b45309; --warnbg:#fef3c7; --bad:#dc2626; --badbg:#fee2e2; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color:var(--fg); background:var(--bg); display:flex; height:100vh; }
+  button, select, input { font:inherit; color:inherit; }
+  button { padding:5px 11px; border:1px solid var(--line); background:#fff; border-radius:6px; cursor:pointer; white-space:nowrap; }
+  button:hover { border-color:#c7cbd1; background:#f9fafb; }
   button.primary { background:var(--acc); color:#fff; border-color:var(--acc); }
-  select, input { padding:4px; }
-  table.kv td { padding:1px 10px 1px 0; } .mut { color:var(--mut); }
-  #toast { position:fixed; bottom:12px; right:12px; background:#111; color:#fff; padding:8px 12px; border-radius:6px; display:none; }
-  .tabs button.on { background:#222; color:#fff; }
-  .card { width:156px; margin:0; font-size:11px; color:var(--mut); }
-  .card img { display:block; }
-  .grid img.sel { border-color:var(--acc); }
-  .why { color:var(--fg); font-weight:600; } .counts td { padding:0 8px 0 0; font-size:12px; }
-  #side { flex:0 0 auto; max-width:40vw; min-width:220px; } #main { min-width:0; }
-  .thumbwrap { position:relative; display:inline-block; max-width:100%; } .thumbwrap img { display:block; max-width:100%; max-height:46vh; border:1px solid #ddd; }
+  button.primary:hover { background:#1d4ed8; }
+  button.ghost { border-color:transparent; background:transparent; color:var(--mut); }
+  button.ghost:hover { color:var(--fg); background:#f3f4f6; }
+  select, input[type=text], input:not([type]) { padding:5px 8px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  input.need { border-color:#f59e0b; background:#fffbeb; }
+  .mut { color:var(--mut); } .small { font-size:12px; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .sp { flex:1; }
+
+  /* left panel */
+  #side { flex:0 0 320px; max-width:40vw; min-width:240px; display:flex; flex-direction:column; background:#fff; border-right:1px solid var(--line); }
+  #side header { padding:12px 14px 0; border-bottom:1px solid var(--line); }
+  .brand { font-weight:650; letter-spacing:-.01em; }
+  #who { width:96px; padding:3px 8px; font-size:13px; }
+  .tabs { display:flex; gap:2px; margin-top:10px; }
+  .tabs button { flex:1; border:0; border-bottom:2px solid transparent; border-radius:0; background:none; color:var(--mut); padding:7px 2px 8px; font-size:13px; }
+  .tabs button:hover { color:var(--fg); background:none; }
+  .tabs button.on { color:var(--fg); border-bottom-color:var(--acc); font-weight:600; }
+  #list { flex:1; overflow:auto; }
+  #side footer { border-top:1px solid var(--line); padding:10px 14px; font-size:12px; color:var(--mut); background:#fafafa; }
+  #side footer button { margin-top:6px; width:100%; }
+  .lh { padding:10px 14px; border-bottom:1px solid var(--line); font-size:12px; color:var(--mut); position:sticky; top:0; background:#fff; z-index:1; }
+  .it { padding:8px 14px; border-bottom:1px solid #f1f2f4; cursor:pointer; border-left:3px solid transparent; }
+  .it:hover { background:#f9fafb; } .it.sel { background:var(--accbg); border-left-color:var(--acc); }
+  .it .meta { color:var(--mut); font-size:12px; }
+  .seg { display:inline-flex; border:1px solid var(--line); border-radius:7px; overflow:hidden; }
+  .seg button { border:0; border-radius:0; padding:4px 12px; font-size:12px; color:var(--mut); }
+  .seg button + button { border-left:1px solid var(--line); }
+  .seg button.on { background:var(--fg); color:#fff; }
+
+  /* main */
+  #main { flex:1; min-width:0; overflow:auto; padding:0 26px 40px; }
+  .ph { padding:18px 0 10px; }
+  h2 { margin:0; font-size:20px; font-weight:650; letter-spacing:-.01em; }
+  .sub { color:var(--mut); margin-top:2px; }
+  h3 { margin:22px 0 8px; font-size:12px; font-weight:600; letter-spacing:.05em; text-transform:uppercase; color:var(--mut); }
+  h3 .mut, h3 span { text-transform:none; letter-spacing:0; font-weight:400; }
+  .bar { position:sticky; top:0; z-index:3; margin:0 -26px; padding:9px 26px; background:rgba(246,247,249,.94); backdrop-filter:blur(6px); border-bottom:1px solid var(--line); }
+  .pill { display:inline-block; padding:1px 8px; border-radius:999px; font-size:11px; font-weight:500; margin-left:6px; background:#f3f4f6; color:#374151; vertical-align:2px; }
+  .accepted { background:var(--okbg); color:var(--ok); } .proposed { background:var(--warnbg); color:var(--warn); }
+  td .pill { margin-left:0; }
+  .mixed, .junk { background:var(--badbg); color:#991b1b; } .flag { background:#f3f4f6; color:var(--mut); }
+  .grid { display:flex; flex-wrap:wrap; gap:8px; margin:4px 0 8px; }
+  .grid img { width:142px; height:142px; border-radius:6px; outline:3px solid transparent; outline-offset:-3px; cursor:pointer; background:#e5e7eb; display:block; }
+  .grid img:hover { outline-color:#cbd5e1; }
+  .grid img.sel { outline-color:var(--acc); }
+  .grid img.off { outline-color:var(--bad); opacity:.55; }
+  .grid img.done { opacity:.3; }
+  figure.cap { width:142px; margin:0; font-size:11px; color:var(--mut); line-height:1.3; }
+  figure.cap img { margin-bottom:3px; }
+  .why { color:var(--fg); font-weight:600; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; }
+  .chip { display:inline-flex; align-items:center; border:1px solid var(--line); border-radius:999px; background:#fff; font-size:13px; overflow:hidden; }
+  .chip a { padding:3px 10px; cursor:pointer; color:var(--fg); text-decoration:none; }
+  .chip a:hover { background:#f3f4f6; }
+  .chip .x { border:0; border-left:1px solid var(--line); border-radius:0; padding:3px 8px; color:var(--mut); font-size:12px; }
+  details { margin:18px 0; background:#fff; border:1px solid var(--line); border-radius:10px; }
+  details > summary { padding:10px 14px; cursor:pointer; font-weight:600; list-style:none; }
+  details > summary::-webkit-details-marker { display:none; }
+  details > summary::before { content:'›'; display:inline-block; width:14px; color:var(--mut); transition:transform .15s; }
+  details[open] > summary::before { transform:rotate(90deg); }
+  details > summary .mut { font-weight:400; }
+  details > .in { padding:0 14px 14px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin:22px 0; }
+  .card h3 { margin-top:0; }
+  table.t { border-collapse:collapse; font-size:13px; }
+  table.t td, table.t th { padding:4px 12px 4px 0; border-bottom:1px solid #f1f2f4; text-align:left; white-space:nowrap; }
+  table.t th { font-weight:500; color:var(--mut); font-size:12px; }
+  table.t td.n, table.t th.n { text-align:right; }
+  table.t tr.c { cursor:pointer; } table.t tr.c:hover { background:#f9fafb; } table.t tr.on { background:var(--accbg); }
+  .enr { color:var(--bad); font-weight:600; } .depl { color:#9ca3af; }
+  .cols { display:flex; gap:24px; align-items:flex-start; flex-wrap:wrap; }
+  .thumbwrap { position:relative; display:inline-block; max-width:100%; }
+  .thumbwrap img { display:block; max-width:100%; max-height:44vh; border-radius:8px; border:1px solid var(--line); background:#fff; }
   .thumbwrap canvas { position:absolute; left:0; top:0; pointer-events:none; }
-  table.comp { border-collapse:collapse; font-size:12px; } table.comp td, table.comp th { padding:2px 8px; border-bottom:1px solid #eee; text-align:left; }
-  table.comp tr.c { cursor:pointer; } table.comp tr.c:hover { background:#f4f7ff; } table.comp tr.on { background:#e8efff; }
-  .enr { color:var(--bad); font-weight:600; } .depl { color:var(--mut); }
-  .bar { position:sticky; top:0; background:var(--bg); padding:6px 0; z-index:2; border-bottom:1px solid #eee; }
-  #ctx { position:fixed; inset:0; background:rgba(0,0,0,.55); display:none; z-index:10; overflow:auto; }
-  #ctx .box { background:#fff; margin:3vh auto; max-width:1180px; padding:14px 18px; border-radius:8px; }
-  #ctx .views { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-start; } #ctx .views img { width:360px; max-width:100%; border:1px solid #ddd; background:#eee; }
+  .scroll { max-height:44vh; overflow:auto; border:1px solid var(--line); border-radius:8px; background:#fff; padding:2px 10px; }
+  .empty { max-width:560px; margin:12vh auto 0; text-align:center; color:var(--mut); }
+  .empty h2 { color:var(--fg); margin-bottom:8px; }
+  #toast { position:fixed; bottom:16px; left:50%; transform:translateX(-50%); background:#111827; color:#fff; padding:8px 14px; border-radius:8px; display:none; z-index:20; box-shadow:0 4px 16px rgba(0,0,0,.2); }
+  #ctx { position:fixed; inset:0; background:rgba(17,24,39,.55); display:none; z-index:10; overflow:auto; }
+  #ctx .box { background:#fff; margin:4vh auto; max-width:1180px; padding:18px 22px; border-radius:12px; }
+  #ctx .views { display:flex; gap:12px; flex-wrap:wrap; align-items:flex-start; margin-top:12px; }
+  #ctx .views img { width:360px; max-width:100%; border-radius:8px; border:1px solid var(--line); background:#e5e7eb; display:block; }
   #ctx .views figure { margin:0; font-size:12px; color:var(--mut); }
   @media (max-width: 800px) {
     body { flex-direction:column; }
-    #side { width:auto; max-width:none; max-height:38vh; border-right:0; border-bottom:1px solid #ddd; }
-    .grid img { width:110px; height:110px; }
+    #side { flex:0 0 auto; width:auto; max-width:none; max-height:42vh; border-right:0; border-bottom:1px solid var(--line); }
+    #main { padding:0 14px 30px; } .bar { margin:0 -14px; padding:8px 14px; }
+    .grid img, figure.cap { width:110px; } .grid img { height:110px; }
   }
 </style>
 </head>
 <body>
 <div id="side">
   <header>
-    <div class="row"><b>CytoCluster</b>
-      <span class="tabs"><button id="t-l1" class="on" onclick="setLevel('l1')">L1</button><button id="t-l2" onclick="setLevel('l2')">L2</button><button id="t-rare" onclick="showRare()" title="unsupervised outliers + top atypia-probe cells per slide">Candidates</button><button id="t-al" onclick="showAL('')" title="active learning: the cells whose labels would teach the model most">Label next</button><button id="t-slides" onclick="showSlides()" title="review one slide at a time">Slides</button></span>
-    </div>
-    <div class="row" style="margin-top:6px">Reviewer <input id="who" size="10" placeholder="initials"></div>
-    <div id="prog" class="mut" style="margin-top:6px"></div>
-    <div id="prop" class="mut" style="margin-top:4px"></div>
+    <div class="row"><span class="brand">CytoCluster</span><span class="sp"></span>
+      <input id="who" placeholder="your initials" title="Reviewer initials — saved with every label"></div>
+    <nav class="tabs">
+      <button id="t-slides" onclick="tab('slides')" title="review one slide at a time">Slides</button>
+      <button id="t-clusters" onclick="tab('clusters')" title="label whole clusters (broad L1 or fine L2)">Clusters</button>
+      <button id="t-rare" onclick="tab('rare')" title="unsupervised outliers + top atypia-probe cells per slide">Candidates</button>
+      <button id="t-al" onclick="tab('al')" title="active learning: the cells whose labels would teach the model most">Label next</button>
+    </nav>
   </header>
   <div id="list"></div>
+  <footer><div id="prog"></div><div id="prop" style="margin-top:6px"></div></footer>
 </div>
-<div id="main"><p class="mut">Select a cluster on the left. Click images in the purity batch that do <b>not</b> match the proposed label, then submit. <b>Double-click any cell</b> to see it in its slide.</p></div>
+<div id="main"></div>
 <div id="toast"></div>
 <div id="ctx" onclick="if(event.target.id==='ctx') closeCtx()"><div class="box" id="ctxbox"></div></div>
 <script>
-let level = 'l1', taxonomy = [], current = null, batch = [], off = new Set();
+let level = 'slides', taxonomy = [], current = null, batch = [], off = new Set();
 const $ = s => document.querySelector(s);
-const who = $('#who'); who.value = localStorage.getItem('who') || ''; who.onchange = () => localStorage.setItem('who', who.value);
-const H = () => ({'Content-Type':'application/json','X-Reviewer': who.value || 'anon'});
+const who = $('#who'); who.value = localStorage.getItem('who') || '';
+const needWho = () => who.classList.toggle('need', !who.value.trim());
+who.oninput = () => { localStorage.setItem('who', who.value.trim()); needWho(); }; needWho();
+const H = () => ({'Content-Type':'application/json','X-Reviewer': who.value.trim() || 'anon'});
 const api = (u, o={}) => fetch(u, {headers:H(), ...o}).then(r => { if(!r.ok) return r.text().then(t => {throw new Error(t)}); return r.json(); });
 const post = (u, body) => api(u, {method:'POST', body:JSON.stringify(body)});
-const toast = m => { const t=$('#toast'); t.textContent=m; t.style.display='block'; setTimeout(()=>t.style.display='none', 2500); };
-const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const img = (id, cls='') => `<img src="/img/${encodeURIComponent(id)}.jpg" data-id="${esc(id)}" class="${cls}" loading="lazy" title="${esc(id)}">`;
+let toastT = null;
+const toast = m => { const t=$('#toast'); t.textContent=m; t.style.display='block'; clearTimeout(toastT); toastT = setTimeout(()=>t.style.display='none', 2500); };
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const img = (id, cls='') => `<img src="/img/${encodeURIComponent(id)}.jpg" data-id="${esc(id)}" class="${cls}" loading="lazy" title="${esc(id)} — double-click for context">`;
+const fmtN = v => v==null ? '' : (+v).toLocaleString();
+const fmtS = v => v==null ? '' : v>=1e6 ? (v/1e6).toFixed(1)+'M' : v>=1e4 ? (v/1e3).toFixed(0)+'k' : v>=1e3 ? (v/1e3).toFixed(1)+'k' : String(v);
+const pct = v => v==null ? '' : (v*100).toFixed(0)+'%';
+const when = ts => ts ? new Date(ts*1000).toLocaleString([], {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'}) : '';
+
+// ---- readable names (values sent to the API stay as ids)
+const NAMES = { squamous_superficial:'Superficial squamous', squamous_intermediate:'Intermediate squamous', squamous_parabasal:'Parabasal squamous',
+  squamous_metaplastic:'Squamous metaplastic', endocervical:'Endocervical', endometrial:'Endometrial', asc_us_lsil:'ASC-US / LSIL',
+  asc_h_hsil:'ASC-H / HSIL', dyskeratotic_scc:'Dyskeratotic / SCC', agc:'AGC', neutrophil:'Neutrophil', lymphocyte_histiocyte:'Lymphocyte / histiocyte',
+  organism:'Organism', rbc:'RBC', debris_artifact:'Debris / artifact', benign_unspecified:'Benign, unspecified', mixed:'Mixed', unknown:'Unknown',
+  junk:'Debris / artifact', skip:'Skipped', unsure:'Unsure' };
+const nm = id => id==null ? '' : NAMES[id] || (s => s.charAt(0).toUpperCase() + s.slice(1))(String(id).replace(/_/g, ' '));
+const GROUPS = { squamous_benign:'Benign squamous', glandular:'Glandular', squamous_abnormal:'Squamous abnormality', glandular_abnormal:'Glandular abnormality',
+  inflammatory:'Inflammatory', organisms:'Organisms', non_cellular:'Non-cellular', meta:'Other', custom:'Added in review' };
+const FEAT = { cell_area_um2:'cell size', nuc_area_um2:'nucleus size', cell_perimeter_um:'cell perimeter', nc_ratio:'N:C ratio',
+  cyto_eosin_mean:'eosinophilic cytoplasm', cyto_hema_mean:'cytoplasm hematoxylin', nuc_hema_mean:'nuclear staining', cell_od_mean:'staining density',
+  cyto_r_over_b:'cytoplasm red/blue', edge_contrast:'edge contrast', bg_od:'background density', cell_circularity:'roundness',
+  focus_lapvar:'sharpness', nuc_texture_std:'chromatin texture', cell_solidity:'cell solidity', cell_eccentricity:'cell elongation',
+  nuc_eccentricity:'nuclear elongation', nuc_solidity:'nuclear solidity', nuc_count:'nuclei per cell' };
+const feat = k => FEAT[k] || String(k).replace(/_/g, ' ');
+const sig = (s, n) => { if (!s) return ''; const p = String(s).split(/,\s*/).map(x => { const m = x.trim().match(/^(\S+)\s*(.*)$/); return m ? `${feat(m[1])} ${m[2]}`.trim() : x; });
+  return (n ? p.slice(0, n) : p).join(' · '); };
+const pill = (status, label) => status ? `<span class="pill ${esc(status)}" title="${esc(status)}">${esc(nm(label||status))}</span>` : '';
+
+function classSel(id, sel){
+  sel = sel || localStorage.getItem('lastClass') || '';
+  const g = {}; for (const t of taxonomy) (g[t.group||'custom'] ||= []).push(t.id);
+  const order = [...Object.keys(GROUPS).filter(k => g[k]), ...Object.keys(g).filter(k => !(k in GROUPS))];
+  const has = taxonomy.some(t => t.id===sel);
+  return `<select id="${id}" data-prev="${esc(has?sel:'')}" onchange="pickClass(this)">${order.map(k => `<optgroup label="${esc(GROUPS[k]||nm(k))}">${g[k].map(c =>
+    `<option value="${esc(c)}" ${c===sel?'selected':''}>${esc(nm(c))}</option>`).join('')}</optgroup>`).join('')}<option value="__new">＋ New class…</option></select>`;
+}
+async function pickClass(s){
+  if (s.value !== '__new') { s.dataset.prev = s.value; localStorage.setItem('lastClass', s.value); return; }
+  const v = (prompt('Name of the new class') || '').trim();
+  if (!v) { s.value = s.dataset.prev || s.querySelector('option').value; return; }
+  try { const r = await post('/api/taxonomy', {id:v}); await loadTaxonomy(); s.outerHTML = classSel(s.id, r.id); localStorage.setItem('lastClass', r.id); toast('class added: ' + nm(r.id)); }
+  catch(e) { toast('could not add class: ' + e.message.slice(0, 120)); s.value = s.dataset.prev || s.querySelector('option').value; }
+}
+
+// ---- tabs
+const TABS = ['slides','clusters','rare','al'];
+const loading = (list=true) => { $('#main').innerHTML = '<div class="empty"><p>Loading…</p></div>'; if (list) $('#list').innerHTML = ''; };
+const setTab = t => { for (const x of TABS) $('#t-'+x).classList.toggle('on', x===t); };
+function tab(t){
+  if (t==='clusters') { setLevel(localStorage.getItem('clusterLevel') || 'l1');
+    if (current && (current.includes('.') ? 'l2' : 'l1')===level) openCluster(current);
+    else $('#main').innerHTML = `<div class="empty"><h2>Clusters</h2><p>Pick a cluster on the left. Look at its typical, boundary and outlier cells, propose a label, then confirm it with a purity check. <b>Double-click any cell</b> to see it in its slide.</p></div>`; }
+  else if (t==='rare') showRare(); else if (t==='al') showAL(''); else showSlides();
+}
+function setLevel(l){ level=l; localStorage.setItem('clusterLevel', l); setTab('clusters'); loadList(); }
 
 async function loadTaxonomy(){ taxonomy = (await api('/api/taxonomy')).classes; }
-async function progress(){ const p = await api('/api/progress'); $('#prog').textContent = `accepted L1 ${p.accepted.l1||0}/${p.clusters.l1||0} · L2 ${p.accepted.l2||0}/${p.clusters.l2||0} · cells covered ${p.cells_in_accepted_l2.toLocaleString()}`; }
-const when = ts => ts ? new Date(ts*1000).toLocaleString([], {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'}) : '';
+async function progress(){
+  const p = await api('/api/progress').catch(() => null); if (!p) return;
+  $('#prog').innerHTML = `<div title="clusters whose label passed the purity check">Accepted clusters · broad <b>${p.accepted.l1||0}</b>/${p.clusters.l1||0} · fine <b>${p.accepted.l2||0}</b>/${p.clusters.l2||0}</div>
+    <div>${fmtS(p.cells_in_accepted_l2)} cells covered${p.slides?` · slides <b>${p.slides_reviewed||0}</b>/${p.slides} reviewed`:''}</div>`;
+}
 let propTimer = null, propWas = null;
 async function propStatus(){
   let st; try { st = await api('/api/propagate'); } catch(e) { return; }
   const busy = st.state==='pending' || st.state==='running', L = st.last;
-  const head = L ? `All cells: ${(L.labelled_frac*100).toFixed(0)}% labelled · updated ${when(L.finished)}` : 'All cells: not labelled yet';
-  const run = busy ? ` · <b>updating (${st.state}${st.job?' job '+esc(st.job.job):''})…</b>` : st.state==='failed' ? ` · <span style="color:var(--bad)">last update failed${st.job?` (log ${esc(st.job.log)})`:''}</span>` : '';
-  const btn = st.available && !busy ? ` <button onclick="propStart()" title="Retrain the all-cell classifier from the labels saved in this review file (about 8 min as a cluster job); you can keep reviewing meanwhile">Update labels for all cells</button>` : '';
-  $('#prop').innerHTML = head + run + btn;
+  const head = L ? `All cells: <b>${(L.labelled_frac*100).toFixed(0)}%</b> labelled · ${when(L.finished)}` : 'All cells: not labelled yet';
+  const run = busy ? `<div><b>Updating…</b> <span title="${st.job?'job '+esc(st.job.job):''}">${esc(st.state)}</span></div>` :
+    st.state==='failed' ? `<div style="color:var(--bad)" title="${st.job?esc(st.job.log):''}">Last update failed — hover for the log path</div>` : '';
+  const btn = st.available && !busy ? `<button onclick="propStart()" title="Retrain the all-cell classifier from the labels saved in this review file (about 8 min as a cluster job); you can keep reviewing meanwhile">Update labels for all cells</button>` : '';
+  $('#prop').innerHTML = `<div>${head}</div>${run}${btn}`;
   if (propWas && !busy && st.state==='done') { toast('labels for all cells updated'); if (curSlide && level==='slides') openSlide(curSlide); }
   propWas = busy;
   clearTimeout(propTimer); if (busy) propTimer = setTimeout(propStatus, 30000);
@@ -95,50 +212,62 @@ async function propStart(){
   catch(e) { toast('could not start: ' + e.message.slice(0, 200)); }
   propStatus();
 }
-const predRows = (rows, n) => rows.filter(r => r.label!=null).slice(0, n).map(r => `${esc(r.label)} ${(r.frac*100).toFixed(r.frac<0.01?1:0)}%`).join(' · ');
-const TABS = ['l1','l2','rare','al','slides'];
-function setLevel(l){ level=l; for (const t of TABS) $('#t-'+t).classList.toggle('on', t===l); loadList(); }
+const predRows = (rows, n) => rows.filter(r => r.label!=null).slice(0, n).map(r => `${esc(nm(r.label))} ${(r.frac*100).toFixed(r.frac<0.01?1:0)}%`).join(' · ');
+
+// ---- clusters
 async function loadList(){
-  const cs = await api('/api/clusters?level='+level);
-  $('#list').innerHTML = cs.map(c => `<div class="cl ${current===c.cluster?'sel':''}" onclick="openCluster('${esc(c.cluster)}')">
-    <b>${esc(c.cluster)}</b> ${c.status?`<span class="pill ${esc(c.status)}">${esc(c.label||c.status)}</span>`:''}
-    ${c.flag_single_slide?'<span class="pill mixed" title="one slide accounts for &gt;50% of this cluster after adjusting for slide size">1-slide</span>':''}${c.flag_unstable?'<span class="pill proposed">unstable</span>':''}
-    <div class="meta">${c.size.toLocaleString()} cells · ${c.n_slides} slides · ${esc(c.signature||'')}</div>
-    ${c.name1?`<div class="meta">suggest${c.name_status==='validated'?'':' (unvalidated)'}: ${esc(c.name1)} (${(c.p1*100).toFixed(0)}%)</div>`:''}</div>`).join('');
-  progress();
+  const cs = await api('/api/clusters?level='+level), L = $('#list'), y = L.scrollTop;
+  const acc = cs.filter(c => c.status==='accepted').length;
+  L.innerHTML = `<div class="lh row"><span class="seg"><button class="${level==='l1'?'on':''}" onclick="setLevel('l1')">Broad (L1)</button><button class="${level==='l2'?'on':''}" onclick="setLevel('l2')">Fine (L2)</button></span><span class="sp"></span>${acc}/${cs.length} accepted</div>` +
+    cs.map(c => `<div class="it ${current===c.cluster?'sel':''}" onclick="openCluster('${esc(c.cluster)}')">
+    <b>${esc(c.cluster)}</b>${pill(c.status, c.label)}${c.flag_single_slide?'<span class="pill flag" title="one slide accounts for &gt;50% of this cluster after adjusting for slide size">1 slide</span>':''}${c.flag_unstable?'<span class="pill flag" title="cluster changes a lot when re-clustered on subsamples">unstable</span>':''}
+    <div class="meta">${fmtS(c.size)} cells · ${c.n_slides} slides${c.signature?` · ${esc(sig(c.signature, 2))}`:''}</div>
+    ${c.name1?`<div class="meta" title="CONCH text-prompt suggestion${c.name_status==='validated'?'':' (not validated)'}">suggests ${esc(nm(c.name1))} ${pct(c.p1)}</div>`:''}</div>`).join('');
+  L.scrollTop = y; progress();
 }
 async function openCluster(id){
-  current = id; const d = await api('/api/cluster/'+encodeURIComponent(id)); loadList();
-  const opts = taxonomy.map(t => `<option ${d.purity.label===t.id?'selected':''}>${esc(t.id)}</option>`).join('');
-  const sug = [1,2,3].filter(i => d['name'+i]).map(i => `${esc(d['name'+i])} ${(d['p'+i]*100).toFixed(0)}%`).join(' · ');
-  const morph = Object.keys(d).filter(k => k.startsWith('med_')).map(k => `<tr><td>${esc(k.slice(4))}</td><td>${(+d[k]).toFixed(2)}</td><td class="mut">z ${(+d['z_'+k.slice(4)]).toFixed(1)}</td></tr>`).join('');
-  const ex = k => (d.exemplars[k]||[]).map(c => img(c)).join('');
+  const same = current === id && $('#pursec'); current = id; const lv = id.includes('.') ? 'l2' : 'l1';
+  if (level !== lv) { level = lv; localStorage.setItem('clusterLevel', lv); } setTab('clusters');
+  const d = await api('/api/cluster/'+encodeURIComponent(id)); loadList();
+  const hl = (d.history||[]).at(-1) || {}; if (!same) $('#main').scrollTop = 0;
+  const sug = [1,2,3].filter(i => d['name'+i]).map(i => `${esc(nm(d['name'+i]))} ${pct(d['p'+i])}`).join(' · ');
+  const morph = Object.keys(d).filter(k => k.startsWith('med_') && d[k]!=null).map(k => { const z = d['z_'+k.slice(4)];
+    return `<tr><td>${esc(feat(k.slice(4)))}</td><td class="n">${(+d[k]).toFixed(2)}</td><td class="n mut">${z!=null?`z ${(+z).toFixed(1)}`:''}</td></tr>`; }).join('');
+  const stat = [['slides', fmtN(d.n_slides)], ['slide entropy', d.slide_entropy!=null?(+d.slide_entropy).toFixed(2):null], ['stability (Jaccard)', d.jaccard!=null?(+d.jaccard).toFixed(2):null],
+    ['enrichment in known-positive slides', d.positive_enrichment!=null?`×${(+d.positive_enrichment).toFixed(1)}`:null], ['enrichment in top-1% atypia', d.atypia_enrichment!=null?`×${(+d.atypia_enrichment).toFixed(1)}`:null],
+    ['proxy labels', d.proxy_counts ? String(d.proxy_counts).split(/;\s*/).filter(Boolean).map(x => { const [k, v] = x.split(':'); return `${nm(k.trim())} ${v??''}`.trim(); }).join(' · ') : null], ['CONCH suggests' + (d.name_status==='validated'?'':' (not validated)'), sug||null]].filter(r => r[1]!=null && r[1]!=='')
+    .map(([k,v]) => `<tr><td>${esc(k)}</td><td style="white-space:normal; max-width:360px">${typeof v==='string'&&v.includes('<')?v:esc(v)}</td></tr>`).join('');
+  const ex = k => (d.exemplars[k]||[]).map(c => img(c)).join('') || '<span class="mut small">none</span>';
+  const chip = (c, extra='') => `<span class="chip"><a onclick="openCluster('${esc(c)}')">${esc(c)}${extra}</a></span>`;
   $('#main').innerHTML = `
-    <h2>${esc(id)} <span class="mut" style="font-size:14px">${d.size.toLocaleString()} cells · ${d.n_slides} slides · slide entropy ${(+d.slide_entropy).toFixed(2)}${d.jaccard!=null?` · stability ${(+d.jaccard).toFixed(2)}`:''}${d.positive_enrichment!=null?` · ${(+d.positive_enrichment).toFixed(1)}× in known-positive slides`:''}${d.atypia_enrichment!=null?` · atypia top-1% ×${(+d.atypia_enrichment).toFixed(1)}`:''}</span></h2>
-    <div class="mut">${esc(d.signature)}${sug?` &nbsp;|&nbsp; CONCH suggests${d.name_status==='validated'?'':' (unvalidated)'}: ${sug}`:''}${d.proxy_counts?` &nbsp;|&nbsp; proxy labels: ${esc(d.proxy_counts)}`:''}</div>
-    ${d.predicted?`<div class="mut" title="what the all-cell classifier (updated ${esc(when(d.predicted.finished))}) predicts for the ${fmtN(d.predicted.n)} cells of this cluster">model predicts: ${predRows(d.predicted.rows, 5)}</div>`:''}
-    <h3>Typical</h3><div class="grid">${ex('typical')}</div>
-    <h3>Boundary (closest to other clusters)</h3><div class="grid">${ex('boundary')}</div>
-    <h3>Outliers</h3><div class="grid">${ex('outlier')}</div>
-    <h3>Label</h3>
-    <div class="row"><select id="lab">${opts}</select>
-      <input id="newcls" placeholder="new class…" size="14"><button onclick="addClass()">add</button>
-      <input id="note" placeholder="note" size="28">
+    <div class="ph"><h2>${esc(id)}${pill(hl.status, hl.label)}${(d.flags||[]).length?`<span class="pill flag">${d.flags.length} flag${d.flags.length>1?'s':''}</span>`:''}${d.flag_single_slide?'<span class="pill flag">1 slide</span>':''}${d.flag_unstable?'<span class="pill flag">unstable</span>':''}</h2>
+      <div class="sub">${fmtN(d.size)} cells · ${d.n_slides} slides${d.signature?` · ${esc(sig(d.signature))}`:''}</div>
+      ${sug?`<div class="sub small">CONCH suggests${d.name_status==='validated'?'':' (not validated)'}: ${sug}</div>`:''}
+      ${d.predicted?`<div class="sub small" title="what the all-cell classifier (updated ${esc(when(d.predicted.finished))}) predicts for the ${fmtN(d.predicted.n)} cells of this cluster">Model predicts: ${predRows(d.predicted.rows, 4)}</div>`:''}</div>
+    <div class="bar row">${classSel('lab', d.purity.label)}
       <button class="primary" onclick="setLabel('proposed')">Propose label</button>
-      <button onclick="setLabel('mixed')">Mixed → split</button><button onclick="setLabel('junk')">Debris/artifact</button>
-      <button onclick="setLabel('skip')">Skip</button></div>
-    <h3>Purity check ${d.purity.label?`for “${esc(d.purity.label)}”`:''}</h3>
-    <div id="pur"></div>
-    ${d.neighbours?`<h3>Nearest clusters</h3><div class="row">${d.neighbours.map(n => `<button onclick="openCluster('${esc(n.neighbour)}')">${esc(n.neighbour)} (${n.cos_sim.toFixed(2)})</button> <button title="flag merge" onclick="flagMerge('${esc(n.neighbour)}')">⇄ merge?</button>`).join(' ')}</div>`:''}
-    ${d.children?`<h3>Sub-clusters</h3><div class="row">${d.children.map(c => `<button onclick="openCluster('${esc(c)}')">${esc(c)}</button>`).join(' ')}</div>`:''}
-    <h3>Morphometrics (median)</h3><table class="kv">${morph}</table>`;
+      <button onclick="setLabel('mixed')" title="the cluster mixes several cell types">Mixed → split</button>
+      <button onclick="setLabel('junk')" title="the cluster is debris, artifact or out-of-focus material">Debris/artifact</button>
+      <button class="ghost" onclick="setLabel('skip')">Skip</button>
+      <input id="note" placeholder="note (optional)" size="18"></div>
+    <h3>Typical</h3><div class="grid">${ex('typical')}</div>
+    <h3>Boundary <span class="mut">— closest to other clusters</span></h3><div class="grid">${ex('boundary')}</div>
+    <h3>Outliers</h3><div class="grid">${ex('outlier')}</div>
+    <div class="card" id="pursec"><h3>Purity check${d.purity.label?` <span>for <b>${esc(nm(d.purity.label))}</b></span>`:''}</h3><div id="pur"></div></div>
+    ${d.children&&d.children.length?`<h3>Sub-clusters</h3><div class="chips">${d.children.map(c => chip(c)).join('')}</div>`:''}
+    ${d.neighbours&&d.neighbours.length?`<h3>Nearest clusters <span class="mut">— ⇄ flags a possible merge</span></h3><div class="chips">${d.neighbours.map(n => `<span class="chip"><a onclick="openCluster('${esc(n.neighbour)}')">${esc(n.neighbour)} <span class="mut small">${n.cos_sim.toFixed(2)}</span></a><button class="x" title="flag: should merge with ${esc(n.neighbour)}" onclick="flagMerge('${esc(n.neighbour)}')">⇄</button></span>`).join('')}</div>`:''}
+    <details><summary>Details <span class="mut small">— morphometrics, stability, enrichment</span></summary><div class="in cols">
+      <table class="t">${stat}</table><table class="t"><tr><th>feature (median)</th><th class="n">value</th><th class="n">vs cohort</th></tr>${morph}</table></div></details>`;
   renderPurity(d.purity);
 }
+const DECISION = { accept:['accepted','accepted'], split:['mixed','likely mixed — split or relabel'], more:['proposed','needs more votes'] };
 function renderPurity(p){
   const el = $('#pur'); if (!el) return;
-  if (!p.label) { el.innerHTML = '<span class="mut">Propose a label first.</span>'; return; }
-  const ci = p.n ? `${p.agree}/${p.n} agree · 95% CI [${(p.lower*100).toFixed(0)}%, ${(p.upper*100).toFixed(0)}%] → <b>${p.decision}</b>` : 'no votes yet';
-  el.innerHTML = `<div>${ci}</div><div class="row"><button onclick="getBatch()">Load random batch</button><button class="primary" onclick="submitBatch()">Submit batch</button></div><div class="grid" id="batch"></div>`;
+  if (!p.label) { el.innerHTML = '<span class="mut">Propose a label first; then check a random batch of its cells.</span>'; return; }
+  const [cls, txt] = DECISION[p.decision] || ['', p.decision];
+  const ci = p.n ? `<b>${p.agree}/${p.n}</b> agree · 95% CI ${pct(p.lower)}–${pct(p.upper)} <span class="pill ${cls}">${esc(txt)}</span>` : '<span class="mut">no votes yet</span>';
+  el.innerHTML = `<div class="row"><span>${ci}</span><span class="sp"></span><button onclick="getBatch()">Load random batch</button><button class="primary" onclick="submitBatch()">Submit batch</button></div>
+    <div class="mut small" style="margin-top:6px">In a batch, click every cell that is <b>not</b> ${esc(nm(p.label))} (red), then submit.</div><div class="grid" id="batch"></div>`;
 }
 async function getBatch(){
   const r = await api(`/api/cluster/${encodeURIComponent(current)}/purity_batch`); batch = r.cells; off = new Set();
@@ -148,70 +277,81 @@ async function getBatch(){
 async function submitBatch(){
   if (!batch.length) return toast('load a batch first');
   const p = await post(`/api/cluster/${encodeURIComponent(current)}/purity`, {cells:batch, disagree:[...off]});
-  batch=[]; renderPurity(p); toast('decision: '+p.decision); loadList();
+  batch=[]; renderPurity(p); toast('decision: '+((DECISION[p.decision]||[])[1]||p.decision)); loadList();
 }
 async function setLabel(status){
-  const p = await post(`/api/cluster/${encodeURIComponent(current)}/label`, {label: status==='proposed'?$('#lab').value:status, status, note:$('#note').value});
-  renderPurity(p); toast('saved'); loadList();
+  const lab = $('#lab').value; if (status==='proposed' && lab==='__new') return;
+  const p = await post(`/api/cluster/${encodeURIComponent(current)}/label`, {label: status==='proposed'?lab:status, status, note:$('#note').value});
+  toast(status==='proposed' ? `proposed ${nm(lab)} — now run a purity check` : 'saved');
+  if (status==='proposed') { await openCluster(current); $('#pursec').scrollIntoView({behavior:'smooth', block:'center'}); } else { renderPurity(p); loadList(); }
 }
-async function addClass(){ const v=$('#newcls').value.trim(); if(!v) return; await post('/api/taxonomy',{id:v}); await loadTaxonomy(); openCluster(current); }
-async function flagMerge(t){ await post(`/api/cluster/${encodeURIComponent(current)}/flag`, {kind:'merge', target:t}); toast('merge flagged'); }
-function selectable(sel, cls='off'){ off = new Set(); $(sel).querySelectorAll('img').forEach(i => i.onclick = () => { const id=i.dataset.id; off.has(id)?off.delete(id):off.add(id); i.classList.toggle(cls); }); }
+async function flagMerge(t){ await post(`/api/cluster/${encodeURIComponent(current)}/flag`, {kind:'merge', target:t}); toast(`merge with ${t} flagged`); }
+
+// ---- selecting and labelling cells
+const SELHINT = 'click cells to select · double-click for context';
+function selectable(sel, cls='sel'){
+  off = new Set(); const hint = () => { const e=$('#nsel'); if (e) e.textContent = off.size ? `${off.size} selected` : SELHINT; };
+  document.querySelectorAll(sel).forEach(i => i.onclick = () => { const id=i.dataset.id; off.has(id)?off.delete(id):off.add(id); i.classList.toggle(cls); hint(); }); hint();
+}
 async function labelCells(ids, label, context){ for (const id of ids) await post(`/api/cell/${encodeURIComponent(id)}/label`, {label, context}); }
+const markDone = (ids, l) => { ids.forEach(id => $('#main').querySelectorAll(`img[data-id="${CSS.escape(id)}"]`).forEach(i => { i.classList.remove('sel'); i.classList.add('done'); i.title = id + ' — ' + nm(l); })); off = new Set(); const e=$('#nsel'); if (e) e.textContent = SELHINT; };
+
+// ---- candidates
 let showHidden = false;
 async function showRare(){
-  level='rare'; for (const t of TABS) $('#t-'+t).classList.toggle('on', t==='rare');
+  if (level!=='rare') loading(); level='rare'; setTab('rare');
   const r = await api(`/api/rare?n=120&show_hidden=${showHidden}`);
-  const opts = taxonomy.map(t => `<option>${esc(t.id)}</option>`).join('');
-  $('#list').innerHTML = `<div class="cl mut">${r.total} unreviewed candidates (outliers + atypia)${r.hidden?`<br>${r.hidden} artifact look-alikes ${showHidden?'shown':'hidden'}`:''}</div>`;
-  $('#main').innerHTML = `<h2>Rare-cell candidates</h2><p class="mut">Click cells to select, then label them. Marking a cell as <b>Artifact</b> also hides the candidates that look like it (bubbles, edges, debris).</p>
-    <div class="row"><select id="rlab">${opts}</select><button class="primary" onclick="labelRare()">Apply to selected</button>
-      <button onclick="labelRare('debris_artifact')">Artifact</button>
-      <label class="mut"><input type="checkbox" ${showHidden?'checked':''} onchange="showHidden=this.checked; showRare()"> show hidden look-alikes</label></div>
-    <div class="grid" id="rare">${r.cells.map(c => img(c.cell_id)).join('')}</div>`;
-  selectable('#rare');
+  $('#list').innerHTML = `<div class="lh"><b style="color:var(--fg)">${fmtN(r.total)}</b> unreviewed candidates<br>top outliers and atypia-probe cells per slide${r.hidden?`<br>${fmtN(r.hidden)} artifact look-alikes ${showHidden?'shown':'hidden'}`:''}</div>`;
+  $('#main').scrollTop = 0; $('#main').innerHTML = `<div class="ph"><h2>Rare-cell candidates</h2><div class="sub">Select cells, then label them. Marking a cell <b>Artifact</b> also hides candidates that look like it.</div></div>
+    <div class="bar row">${classSel('rlab')}<button class="primary" onclick="labelRare()">Label selected</button>
+      <button onclick="labelRare('debris_artifact')">Artifact</button><span class="mut small" id="nsel"></span><span class="sp"></span>
+      <label class="mut small"><input type="checkbox" ${showHidden?'checked':''} onchange="showHidden=this.checked; showRare()"> show hidden look-alikes</label></div>
+    <div class="grid" id="rare" style="margin-top:14px">${r.cells.map(c => `<figure class="cap">${img(c.cell_id)}<span class="${c.why==='atypia'?'why':''}">${esc(c.why||'')}</span> · ${esc(c.l2||'')}</figure>`).join('') || '<span class="mut">no candidates left</span>'}</div>`;
+  selectable('#rare img');
 }
-async function labelRare(l){ l = l || $('#rlab').value; const n = off.size; await labelCells(off, l, 'rare'); toast(`labelled ${n} as ${l}`); showRare(); }
+async function labelRare(l){ l = l || $('#rlab').value; if (l==='__new') return; const n = off.size; if (!n) return toast('select cells first'); await labelCells(off, l, 'rare'); toast(`labelled ${n} as ${nm(l)}`); showRare(); }
 
 // ---- active learning ("Label next")
 let alCells = [];
-const pct = v => v==null ? '' : (v*100).toFixed(0)+'%';
 async function alStatus(){
   const s = await api('/api/al/status'); if (!s.pool) return;
-  const cv = s.cv && s.cv.balanced_accuracy!=null ? `<br>probe CV balanced accuracy <b>${pct(s.cv.balanced_accuracy)}</b> (${s.cv.classes} classes, ${s.cv.n} cells)` : '';
-  const rows = Object.entries(s.counts).sort((a,b)=>b[1]-a[1]).map(([k,v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join('');
-  $('#list').innerHTML = `<div class="cl"><b>${s.mode==='model'?'Model-guided':'Cold start'}</b> · ${s.answered} answered · pool ${s.pool.toLocaleString()}
-    <div class="meta">${s.mode==='model'?'mix of uncertain cells, possible rare-class cells and unexplored phenotypes':`showing typical cells of unlabelled phenotypes until ${s.cold_start} labels`}${cv}
-    <br>${s.skipped ? `${s.skipped.toLocaleString()} non-diagnostic pool cells skipped (${(s.skipped_clusters||0).toLocaleString()} in junk clusters, the rest RBC/artifact look-alikes)` : 'tip: triage the L1/L2 tabs first (Debris/artifact, or label a cluster rbc) so this queue skips that material'}</div></div>
-    <div class="cl"><table class="counts">${rows||'<tr><td class="mut">no labels yet</td></tr>'}</table></div>`;
+  const model = s.mode==='model';
+  const how = model ? 'mix of uncertain cells, possible rare-class cells and unexplored phenotypes' : `typical cells of unlabelled phenotypes until ${s.cold_start} labels`;
+  const skip = s.skipped ? `${fmtN(s.skipped)} non-diagnostic pool cells skipped (${fmtN(s.skipped_clusters||0)} in junk clusters, the rest RBC/artifact look-alikes)` : 'Tip: triage clusters first (Debris/artifact, or label a cluster RBC) so this queue skips that material';
+  const rows = Object.entries(s.counts).sort((a,b)=>b[1]-a[1]).map(([k,v]) => `<tr><td>${esc(nm(k))}</td><td class="n">${v}</td></tr>`).join('');
+  $('#list').innerHTML = `<div class="lh"><div style="color:var(--fg)"><b>${model?'Model-guided':'Cold start'}</b> · ${s.answered} answered</div>
+      <div title="${esc(how)}">${model?'uncertain, rare and unexplored cells':`typical cells until ${s.cold_start} labels`}</div>
+      ${s.cv && s.cv.balanced_accuracy!=null ? `<div title="cross-validated balanced accuracy of the probe on your labels (${s.cv.classes} classes, ${s.cv.n} cells)">model accuracy <b>${pct(s.cv.balanced_accuracy)}</b> (CV)</div>` : ''}
+      <div title="${esc(skip)}">${s.skipped?`${fmtS(s.skipped)} non-diagnostic cells skipped`:'pool '+fmtS(s.pool)+' cells'}</div></div>
+    <div style="padding:6px 14px">${rows?`<table class="t" style="width:100%">${rows}</table>`:'<span class="mut small">no labels yet</span>'}</div>`;
 }
 let alSlide = '';
 async function showAL(slide){
   if (slide !== undefined) alSlide = slide;
-  level='al'; for (const t of TABS) $('#t-'+t).classList.toggle('on', t===(alSlide?'slides':'al'));
+  if (level!=='al') loading(!alSlide); level='al'; setTab(alSlide ? 'slides' : 'al');
   const r = await api('/api/al/next' + (alSlide ? '?slide='+encodeURIComponent(alSlide) : '')).catch(e => ({error: e.message}));
-  if (r.error) { $('#main').innerHTML = `<p class="mut">${esc(r.error)}</p>`; return; }
+  if (r.error) { $('#main').innerHTML = `<div class="empty"><p>${esc(r.error)}</p></div>`; return; }
   alCells = r.cells; alStatus();
-  const opts = taxonomy.map(t => `<option>${esc(t.id)}</option>`).join('');
-  const cap = c => `<span class="why">${esc(c.reason)}</span>${c.pred?`<br>model: ${esc(c.pred)} ${pct(c.p_pred)}`:''}<br>${c.cell_area_um2!=null?`${(+c.cell_area_um2).toFixed(0)} µm²`:''}${c.nc_ratio!=null?` · N:C ${(+c.nc_ratio).toFixed(2)}`:''} · ${esc(c.l2||'')}`;
-  const head = alSlide ? `<h2>Label next · slide ${esc(alSlide)}</h2><div class="row"><button onclick="openSlide('${esc(alSlide)}')">← back to slide</button><button onclick="showAL('')">whole cohort instead</button></div>` : '<h2>Label next</h2>';
-  $('#main').innerHTML = `${head}<p class="mut">Cells chosen because their labels teach the model most. Select cells (blue), then label them; the next batch loads when this one is done. <b>Unsure</b> removes a cell from the queue without teaching the model.</p>
-    <div class="row"><select id="allab">${opts}</select><button class="primary" onclick="alApply()">Apply to selected</button>
+  const cap = c => `<span class="why">${esc(c.reason)}</span>${c.pred?`<br>model: ${esc(nm(c.pred))} ${pct(c.p_pred)}`:''}`;
+  const tip = c => [c.cell_area_um2!=null?`${(+c.cell_area_um2).toFixed(0)} µm²`:'', c.nc_ratio!=null?`N:C ${(+c.nc_ratio).toFixed(2)}`:'', c.l2||''].filter(Boolean).join(' · ');
+  const head = alSlide ? `<div class="ph"><div class="row"><button class="ghost" onclick="openSlide('${esc(alSlide)}')">← slide ${esc(alSlide)}</button><span class="sp"></span><button class="ghost" onclick="showAL('')">whole cohort instead</button></div><h2>Label next · ${esc(alSlide)}</h2>` : '<div class="ph"><h2>Label next</h2>';
+  $('#main').scrollTop = 0; $('#main').innerHTML = `${head}<div class="sub">Cells whose labels teach the model most. <b>Unsure</b> removes a cell without teaching the model.</div></div>
+    <div class="bar row">${classSel('allab')}<button class="primary" onclick="alApply()">Label selected</button>
       <button onclick="alAgree()" title="label each selected cell (all cells if none selected) with the model's prediction">Agree with model</button>
       <button onclick="alApply('debris_artifact')">Artifact</button><button onclick="alApply('unsure')">Unsure</button>
-      <button onclick="alSelectAll()">Select all</button><button onclick="showAL()">Skip batch</button></div>
-    <div class="grid" id="al">${alCells.map(c => `<figure class="card">${img(c.cell_id)}${cap(c)}</figure>`).join('') || `<span class="mut">${alSlide?'nothing left to label from this slide\'s share of the pool':'pool exhausted'}</span>`}</div>`;
-  selectable('#al', 'sel');
+      <span class="mut small" id="nsel"></span><span class="sp"></span><button class="ghost" onclick="alSelectAll()">Select all</button><button class="ghost" onclick="showAL()">Skip batch</button></div>
+    <div class="grid" id="al" style="margin-top:14px">${alCells.map(c => `<figure class="cap" title="${esc(tip(c))}">${img(c.cell_id)}${cap(c)}</figure>`).join('') || `<span class="mut">${alSlide?'nothing left to label from this slide\'s share of the pool':'pool exhausted'}</span>`}</div>`;
+  selectable('#al img');
 }
-function alSelectAll(){ $('#al').querySelectorAll('img').forEach(i => { off.add(i.dataset.id); i.classList.add('sel'); }); }
+function alSelectAll(){ $('#al').querySelectorAll('img').forEach(i => { off.add(i.dataset.id); i.classList.add('sel'); }); const e=$('#nsel'); if (e) e.textContent = `${off.size} selected`; }
 async function alDone(ids, what){
   ids.forEach(id => { const i = $(`#al img[data-id="${CSS.escape(id)}"]`); if (i) i.parentElement.remove(); off.delete(id); });
-  toast(`${ids.length} → ${what}`);
+  toast(`${ids.length} → ${what}`); const e=$('#nsel'); if (e) e.textContent = off.size ? `${off.size} selected` : SELHINT;
   if (!$('#al').querySelector('img')) showAL(); else alStatus();
 }
 async function alApply(l){
-  l = l || $('#allab').value; const ids = [...off]; if (!ids.length) return toast('select cells first');
-  await labelCells(ids, l, 'active'); alDone(ids, l);
+  l = l || $('#allab').value; if (l==='__new') return; const ids = [...off]; if (!ids.length) return toast('select cells first');
+  await labelCells(ids, l, 'active'); alDone(ids, nm(l));
 }
 async function alAgree(){
   const ids = off.size ? [...off] : alCells.map(c => c.cell_id).filter(id => $(`#al img[data-id="${CSS.escape(id)}"]`));
@@ -220,71 +360,71 @@ async function alAgree(){
   for (const id of ok) await post(`/api/cell/${encodeURIComponent(id)}/label`, {label: pred[id], context: 'active-agree'});
   alDone(ok, 'model prediction');
 }
+
 // ---- slide by slide
 const IMPRESSIONS = ['NILM','ASC-US','LSIL','ASC-H','HSIL','SCC','AGC','Unsatisfactory','Unsure'];
+const SORTS = { atypia:['most atypical', s => -(s.n_high_atypia||0)], rare:['most outliers', s => -(s.n_high_rare||0)], size:['largest', s => -s.n_cells],
+  todo:['not reviewed first', s => (s.status?1:0) - (s.n_high_atypia||0)/1e6], id:['slide id', s => s.slide_uid] };
 let slideList = [], slideSort = localStorage.getItem('slideSort') || 'atypia', curSlide = null, slideData = null;
-const fmtN = v => v==null ? '' : (+v).toLocaleString();
+if (!SORTS[slideSort]) slideSort = 'atypia';
+const sortSlides = L => { const key = SORTS[slideSort][1]; return [...L].sort((a,b) => { const x=key(a), y=key(b); return x<y?-1:x>y?1:0; }); };
 async function showSlides(){
-  level='slides'; alSlide=''; for (const t of TABS) $('#t-'+t).classList.toggle('on', t==='slides');
+  if (level!=='slides' && !curSlide) loading(); level='slides'; alSlide=''; setTab('slides');
   const r = await api('/api/slides').catch(e => ({error: e.message}));
-  if (r.error) { $('#list').innerHTML=''; $('#main').innerHTML = `<p class="mut">${esc(r.error)}</p>`; return; }
+  if (r.error) { $('#list').innerHTML=''; $('#main').innerHTML = `<div class="empty"><p>${esc(r.error)}</p></div>`; return; }
   slideList = r.slides; renderSlideList();
-  if (!curSlide) $('#main').innerHTML = `<h2>Slide by slide</h2><p class="mut">Pick a slide on the left. For each slide: look at which clusters it is enriched for, check its candidate cells, label its share of the <i>Label next</i> queue, then record your impression and mark it reviewed. Double-click any cell to see it in the slide.</p>`;
+  if (!curSlide) $('#main').innerHTML = `<div class="empty"><h2>Slide by slide</h2><p>Pick a slide on the left. See which clusters it is enriched for, check its candidate cells, label its share of the <i>Label next</i> queue, then record your impression.</p><p class="small"><b>Double-click any cell</b> to see it in the slide.</p></div>`;
   else openSlide(curSlide);
 }
 function renderSlideList(){
-  const key = {atypia: s => -(s.n_high_atypia||0), rare: s => -(s.n_high_rare||0), size: s => -s.n_cells, todo: s => (s.status?1:0) - (s.n_high_atypia||0)/1e6, id: s => s.slide_uid}[slideSort];
-  const L = [...slideList].sort((a,b) => { const x=key(a), y=key(b); return x<y?-1:x>y?1:0; });
-  const done = slideList.filter(s => s.status).length;
-  $('#list').innerHTML = `<div class="cl mut">${done}/${slideList.length} slides reviewed · sort <select onchange="slideSort=this.value; localStorage.setItem('slideSort', this.value); renderSlideList()">${['atypia','rare','size','todo','id'].map(k => `<option ${k===slideSort?'selected':''}>${k}</option>`).join('')}</select></div>` +
-    L.map(s => `<div class="cl ${curSlide===s.slide_uid?'sel':''}" onclick="openSlide('${esc(s.slide_uid)}')"><b>${esc(s.slide_uid)}</b>${s.status?`<span class="pill accepted">${esc(s.impression||s.status)}</span>`:''}
-      <div class="meta">${fmtN(s.n_cells)} cells · ${s.n_high_atypia!=null?`${s.n_high_atypia} high-atypia · `:''}${s.n_high_rare!=null?`${s.n_high_rare} high-outlier · `:''}${s.cell_labels} labelled</div></div>`).join('');
+  const L = $('#list'), y = L.scrollTop, done = slideList.filter(s => s.status).length;
+  L.innerHTML = `<div class="lh row"><span><b style="color:var(--fg)">${done}</b>/${slideList.length} reviewed</span><span class="sp"></span>
+    <select onchange="slideSort=this.value; localStorage.setItem('slideSort', this.value); renderSlideList()" title="sort slides">${Object.entries(SORTS).map(([k,v]) => `<option value="${k}" ${k===slideSort?'selected':''}>${v[0]}</option>`).join('')}</select></div>` +
+    sortSlides(slideList).map(s => `<div class="it ${curSlide===s.slide_uid?'sel':''}" onclick="openSlide('${esc(s.slide_uid)}')"><b>${esc(s.slide_uid)}</b>${s.status?`<span class="pill accepted">${esc(s.impression||s.status)}</span>`:''}
+      <div class="meta">${fmtS(s.n_cells)} cells${s.n_high_atypia!=null?` · ${s.n_high_atypia} high-atypia`:''}${slideSort==='rare'&&s.n_high_rare!=null?` · ${s.n_high_rare} outliers`:''}${s.cell_labels?` · ${s.cell_labels} labelled`:''}</div></div>`).join('');
+  L.scrollTop = y;
 }
 async function openSlide(uid){
-  curSlide = uid; alSlide = ''; level='slides'; for (const t of TABS) $('#t-'+t).classList.toggle('on', t==='slides');
+  curSlide = uid; alSlide = ''; level='slides'; setTab('slides');
   if (!slideList.length) return showSlides();
   renderSlideList();
+  const same = slideData && slideData.slide.slide_uid === uid && $('#tw');
   const d = slideData = await api('/api/slide/'+encodeURIComponent(uid)); const s = d.slide;
-  const opts = taxonomy.map(t => `<option>${esc(t.id)}</option>`).join('');
   const mm = v => (v*s.mpp/1000).toFixed(1);
   const last = d.reviews.length ? d.reviews[d.reviews.length-1] : null;
   const comp = d.composition.map(c => `<tr class="c" data-l2="${esc(c.l2)}" onclick="slideCluster('${esc(c.l2)}')"><td><b>${esc(c.l2)}</b></td>
-      <td>${c.label?`<span class="pill ${esc(c.status||'')}">${esc(c.label)}</span>`:(c.name?`<span class="mut">${esc(c.name)}?</span>`:'')}</td>
-      <td>${fmtN(c.n)}</td><td>${(c.frac*100).toFixed(1)}%</td><td class="${c.enrichment>=2?'enr':c.enrichment<0.5?'depl':''}">×${(+c.enrichment).toFixed(1)}</td></tr>`).join('');
+      <td>${c.label?pill(c.status||'flag', c.label):(c.name?`<span class="mut" title="CONCH suggestion">${esc(nm(c.name))}?</span>`:'')}</td>
+      <td class="n">${fmtN(c.n)}</td><td class="n">${(c.frac*100).toFixed(1)}%</td><td class="n ${c.enrichment>=2?'enr':c.enrichment<0.5?'depl':''}">×${(+c.enrichment).toFixed(1)}</td></tr>`).join('');
   $('#main').innerHTML = `
-    <h2>Slide ${esc(uid)} <span class="mut" style="font-size:14px">${fmtN(s.n_cells)} cells · ${s.n_l2} clusters · ${mm(s.width)} × ${mm(s.height)} mm${last?` · last impression <b>${esc(last.impression||last.status)}</b> by ${esc(last.reviewer)}`:''}</span></h2>
-    <div class="bar row"><select id="slab">${opts}</select><button class="primary" onclick="slideApply()">Label selected cells</button>
-      <button onclick="slideApply('debris_artifact')">Artifact</button><span class="mut" id="nsel">click cells to select · double-click for context</span></div>
-    <div class="row" style="align-items:flex-start; gap:18px">
+    <div class="ph"><h2>${esc(uid)}${last?`<span class="pill accepted" title="by ${esc(last.reviewer)}">${esc(last.impression||last.status)}</span>`:''}</h2>
+      <div class="sub">${fmtN(s.n_cells)} cells · ${s.n_l2} clusters · ${mm(s.width)} × ${mm(s.height)} mm${last?` · reviewed by ${esc(last.reviewer)}`:''}</div></div>
+    <div class="bar row">${classSel('slab')}<button class="primary" onclick="slideApply()">Label selected cells</button>
+      <button onclick="slideApply('debris_artifact')">Artifact</button><span class="mut small" id="nsel"></span></div>
+    <div class="cols" style="margin-top:16px">
       <div><div class="thumbwrap" id="tw"><img id="thumb" src="/api/slide/${encodeURIComponent(uid)}/thumb.jpg" onload="drawDots()" onerror="this.alt='no thumbnail'"><canvas id="dots"></canvas></div>
-        <div class="mut" id="dotlab">dots: candidate cells</div>
-        <div class="row" style="margin-top:6px"><button onclick="slideDots('candidates')">show candidates</button><button onclick="slideDots('')">show all cells</button></div></div>
-      <div><h3 style="margin-top:0">Composition <span class="mut" style="text-transform:none">(× = enrichment over the cohort; click a row)</span></h3>
-        <div style="max-height:46vh; overflow:auto"><table class="comp"><tr><th>cluster</th><th>label</th><th>cells</th><th>share</th><th>×</th></tr>${comp}</table></div></div>
+        <div class="row" style="margin-top:8px"><span class="seg"><button id="d-cand" onclick="slideDots('candidates')">Candidates</button><button id="d-all" onclick="slideDots('')" title="show all cells (sample)">All cells</button></span><span class="mut small" id="dotlab"></span></div></div>
+      <div style="flex:1; min-width:300px"><h3 style="margin-top:0">Composition <span class="mut">— × = enrichment over the cohort; click a row</span></h3>
+        <div class="scroll"><table class="t" style="width:100%"><tr><th>cluster</th><th>label</th><th class="n">cells</th><th class="n">share</th><th class="n">×</th></tr>${comp}</table></div></div>
     </div>
     <div id="sc"></div>
-    ${d.predicted?`<h3>All cells on this slide <span class="mut" style="text-transform:none">(reviews + model, updated ${esc(when(d.predicted.finished))})</span></h3>
-      <table class="comp"><tr><th>label</th><th>cells</th><th>share</th></tr>${d.predicted.rows.map(r => `<tr><td>${r.label!=null?esc(r.label):'<span class="mut">unlabelled (model unsure)</span>'}</td><td>${fmtN(r.n)}</td><td>${(r.frac*100).toFixed(1)}%</td></tr>`).join('')}</table>`:''}
-    ${d.check&&d.check.length?`<h3>Cells to check (${d.check.length}) <span class="mut" style="text-transform:none">— the model disagrees with their label; relabel any that are wrong</span></h3>
-      <div class="grid">${d.check.map(c => `<figure class="card">${img(c.cell_id)}<span class="why">${esc(c.label)} → model: ${esc(c.model_label)} ${(c.model_confidence*100).toFixed(0)}%</span><br>${esc(c.l2||'')}</figure>`).join('')}</div>`:''}
-    <h3>Candidates on this slide (${d.candidates.length})</h3>
-    <div class="grid" id="scand">${d.candidates.map(c => `<figure class="card">${img(c.cell_id)}<span class="why">${esc(c.why||'')}</span><br>${esc(c.l2||'')}</figure>`).join('') || '<span class="mut">none</span>'}</div>
-    <h3>Label next from this slide</h3>
-    <div class="row"><button class="primary" onclick="showAL('${esc(uid)}')">Label next (${d.al_pool} pool cells on this slide)</button><span class="mut">the model still learns from every label you give</span></div>
-    <h3>Slide impression</h3>
-    <div class="row"><select id="simp">${IMPRESSIONS.map(i => `<option ${last&&last.impression===i?'selected':''}>${i}</option>`).join('')}</select>
-      <input id="snote" placeholder="note" size="40" value="${esc(last?last.note:'')}"><button class="primary" onclick="slideReviewed()">Mark reviewed → next slide</button></div>`;
-  selectableAll(); slideDots('candidates');
-}
-function selectableAll(){
-  off = new Set(); const n = () => { const e=$('#nsel'); if (e) e.textContent = off.size ? `${off.size} selected` : 'click cells to select · double-click for context'; };
-  $('#main').querySelectorAll('.grid img').forEach(i => i.onclick = () => { const id=i.dataset.id; off.has(id)?off.delete(id):off.add(id); i.classList.toggle('sel'); n(); }); n();
+    <h3>Candidates on this slide <span class="mut">(${d.candidates.length})</span></h3>
+    <div class="grid" id="scand">${d.candidates.map(c => `<figure class="cap">${img(c.cell_id)}<span class="${c.why==='atypia'?'why':''}">${esc(c.why||'')}</span> · ${esc(c.l2||'')}</figure>`).join('') || '<span class="mut">none</span>'}</div>
+    ${d.check&&d.check.length?`<details><summary>Cells to check <span class="mut">(${d.check.length}) — the model disagrees with their label; relabel any that are wrong</span></summary><div class="in">
+      <div class="grid">${d.check.map(c => `<figure class="cap" title="${esc(c.l2||'')}">${img(c.cell_id)}<span class="why">${esc(nm(c.label))}</span><br>model: ${esc(nm(c.model_label))} ${pct(c.model_confidence)}</figure>`).join('')}</div></div></details>`:''}
+    ${d.predicted?`<details><summary>Labels for all cells on this slide <span class="mut">— reviews + model, ${esc(when(d.predicted.finished))}</span></summary><div class="in">
+      <table class="t"><tr><th>label</th><th class="n">cells</th><th class="n">share</th></tr>${d.predicted.rows.map(r => `<tr><td>${r.label!=null?esc(nm(r.label)):'<span class="mut">unlabelled (model unsure)</span>'}</td><td class="n">${fmtN(r.n)}</td><td class="n">${(r.frac*100).toFixed(1)}%</td></tr>`).join('')}</table></div></details>`:''}
+    <div class="row" style="margin-top:18px"><button onclick="showAL('${esc(uid)}')">Label next from this slide</button><span class="mut small">${fmtN(d.al_pool)} queued cells on this slide · the model learns from every label</span></div>
+    <div class="card"><h3>Slide impression</h3>
+      <div class="row"><select id="simp">${IMPRESSIONS.map(i => `<option ${last&&last.impression===i?'selected':''}>${i}</option>`).join('')}</select>
+      <input id="snote" placeholder="note (optional)" style="flex:1; min-width:180px" value="${esc(last?last.note:'')}"><button class="primary" onclick="slideReviewed()">Mark reviewed → next slide</button></div></div>`;
+  if (!same) $('#main').scrollTop = 0; selectable('#main .grid img'); slideDots('candidates');
 }
 let dots = [], dotColor = '#06b6d4';
 async function slideDots(what, l2=''){
   const r = await api(`/api/slide/${encodeURIComponent(curSlide)}/points?what=${what}&l2=${encodeURIComponent(l2)}`);
   dots = r.points; dotColor = what==='candidates' ? '#dc2626' : l2 ? '#2563eb' : '#16a34a';
-  const e = $('#dotlab'); if (e) e.textContent = `dots: ${what==='candidates'?'candidate cells':l2?'cluster '+l2:'all cells (sample)'} (${dots.length})`;
+  const a = $('#d-cand'), b = $('#d-all'); if (a) { a.classList.toggle('on', what==='candidates'); b.classList.toggle('on', !what && !l2); }
+  const e = $('#dotlab'); if (e) e.textContent = `${l2?'cluster '+l2+': ':''}${fmtN(dots.length)} dots`;
   drawDots();
 }
 function drawDots(){
@@ -295,25 +435,23 @@ function drawDots(){
 }
 window.addEventListener('resize', drawDots);
 async function slideCluster(l2){
-  document.querySelectorAll('table.comp tr.c').forEach(t => t.classList.toggle('on', t.dataset.l2===l2));
+  document.querySelectorAll('table.t tr.c').forEach(t => t.classList.toggle('on', t.dataset.l2===l2));
   const r = await api(`/api/slide/${encodeURIComponent(curSlide)}/cells?l2=${encodeURIComponent(l2)}&n=48`);
   const c = slideData.composition.find(x => x.l2===l2) || {};
-  $('#sc').innerHTML = `<h3>${esc(l2)} on this slide: ${fmtN(c.n)} cells (random ${r.cells.length}) <button onclick="setLevel('l2'); openCluster('${esc(l2)}')">open cluster</button> <button onclick="slideCluster('${esc(l2)}')">another sample</button></h3>
+  $('#sc').innerHTML = `<div class="row" style="margin:22px 0 8px"><h3 style="margin:0">${esc(l2)} on this slide <span class="mut">— ${fmtN(c.n)} cells, random ${r.cells.length}</span></h3><span class="sp"></span>
+      <button class="ghost" onclick="slideCluster('${esc(l2)}')">another sample</button><button class="ghost" onclick="openCluster('${esc(l2)}')">open cluster →</button></div>
     <div class="grid" id="scg">${r.cells.map(x => img(x.cell_id)).join('')}</div>`;
-  selectableAll(); slideDots('', l2);
+  selectable('#main .grid img'); slideDots('', l2);
 }
 async function slideApply(l){
-  l = l || $('#slab').value; const ids = [...off]; if (!ids.length) return toast('select cells first');
-  await labelCells(ids, l, 'slide'); toast(`labelled ${ids.length} as ${l}`);
-  ids.forEach(id => $('#main').querySelectorAll(`img[data-id="${CSS.escape(id)}"]`).forEach(i => { i.classList.remove('sel'); i.style.opacity = .35; i.title = id + ' — ' + l; }));
-  off = new Set(); const e=$('#nsel'); if (e) e.textContent = 'click cells to select · double-click for context';
+  l = l || $('#slab').value; if (l==='__new') return; const ids = [...off]; if (!ids.length) return toast('select cells first');
+  await labelCells(ids, l, 'slide'); toast(`labelled ${ids.length} as ${nm(l)}`); markDone(ids, l);
 }
 async function slideReviewed(){
   await post(`/api/slide/${encodeURIComponent(curSlide)}/review`, {status:'reviewed', impression:$('#simp').value, note:$('#snote').value});
   toast('slide reviewed'); const r = await api('/api/slides'); slideList = r.slides;
-  const key = {atypia: s => -(s.n_high_atypia||0), rare: s => -(s.n_high_rare||0), size: s => -s.n_cells, todo: s => -(s.n_high_atypia||0), id: s => s.slide_uid}[slideSort];
-  const next = [...slideList].filter(s => !s.status).sort((a,b) => { const x=key(a), y=key(b); return x<y?-1:x>y?1:0; })[0];
-  next ? openSlide(next.slide_uid) : (curSlide = null, showSlides());
+  const next = sortSlides(slideList.filter(s => !s.status))[0];
+  progress(); next ? openSlide(next.slide_uid) : (curSlide = null, showSlides());
 }
 
 // ---- cell in its slide (double-click any cell image)
@@ -324,29 +462,28 @@ async function openCtx(id){
   const box = $('#ctxbox'); $('#ctx').style.display = 'block';
   box.innerHTML = `<p class="mut">loading ${esc(id)}…</p>`;
   const c = await api(`/api/cell/${encodeURIComponent(id)}/info`).catch(e => ({error: e.message}));
-  if (c.error) { box.innerHTML = `<p class="mut">No slide context for ${esc(id)}: ${esc(c.error)}</p><button onclick="closeCtx()">close</button>`; return; }
+  if (c.error) { box.innerHTML = `<p class="mut">No slide context for ${esc(id)}: ${esc(c.error)}</p><button onclick="closeCtx()">Close</button>`; return; }
   const ctx = f => `/api/cell/${encodeURIComponent(id)}/context.jpg?fov=${f}`;
-  const opts = taxonomy.map(t => `<option>${esc(t.id)}</option>`).join('');
-  const labs = (c.labels||[]).map(l => `${esc(l.label)} (${esc(l.reviewer)})`).join(', ');
-  box.innerHTML = `<div class="row" style="justify-content:space-between"><h2>${esc(id)}</h2><button onclick="closeCtx()">close ✕</button></div>
-    <div class="mut">slide <b>${esc(c.slide_uid)}</b> · cluster ${esc(c.l1)} / <b>${esc(c.l2)}</b>${c.area_um2!=null?` · ${(+c.area_um2).toFixed(0)} µm²`:''}${c.atypia_score!=null?` · atypia ${(+c.atypia_score).toFixed(2)}`:''}${c.rare_score!=null?` · outlier ${(+c.rare_score).toFixed(2)}`:''}${labs?` · labels: ${labs}`:''}</div>
-    <div class="views" style="margin-top:8px">
-      <figure>${`<img src="/img/${encodeURIComponent(id)}.jpg" style="width:180px">`}<figcaption>crop the model saw</figcaption></figure>
+  const labs = (c.labels||[]).map(l => `${esc(nm(l.label))} (${esc(l.reviewer)})`).join(', ');
+  box.innerHTML = `<div class="row"><h2 style="font-size:17px">${esc(id)}</h2><span class="sp"></span><button class="ghost" onclick="closeCtx()" title="Esc">Close ✕</button></div>
+    <div class="sub">slide <b>${esc(c.slide_uid)}</b> · cluster ${esc(c.l1)} / <b>${esc(c.l2)}</b>${c.area_um2!=null?` · ${(+c.area_um2).toFixed(0)} µm²`:''}${c.atypia_score!=null?` · atypia ${(+c.atypia_score).toFixed(2)}`:''}${c.rare_score!=null?` · outlier ${(+c.rare_score).toFixed(2)}`:''}${labs?` · labelled: ${labs}`:''}</div>
+    <div class="views">
+      <figure><img src="/img/${encodeURIComponent(id)}.jpg" style="width:180px"><figcaption>crop the model saw</figcaption></figure>
       <figure><img src="${ctx(150)}"><figcaption>150 µm around the cell (ring = cell)</figcaption></figure>
       <figure><img src="${ctx(600)}"><figcaption>600 µm neighbourhood</figcaption></figure>
       <figure><div class="thumbwrap"><img id="cthumb" src="/api/slide/${encodeURIComponent(c.slide_uid)}/thumb.jpg" style="width:260px" onload="ctxMark(${c.x},${c.y})"><canvas id="cdots"></canvas></div><figcaption>position on the slide</figcaption></figure>
     </div>
-    <div class="row" style="margin-top:10px"><select id="clab">${opts}</select><button class="primary" onclick="ctxLabel('${esc(id)}')">Label this cell</button>
-      <button onclick="closeCtx(); openSlide('${esc(c.slide_uid)}')">Open this slide</button>
-      <button onclick="closeCtx(); setLevel('l2'); openCluster('${esc(c.l2)}')">Open cluster ${esc(c.l2)}</button></div>`;
+    <div class="row" style="margin-top:14px">${classSel('clab')}<button class="primary" onclick="ctxLabel('${esc(id)}')">Label this cell</button><span class="sp"></span>
+      <button class="ghost" onclick="closeCtx(); openSlide('${esc(c.slide_uid)}')">Open this slide</button>
+      <button class="ghost" onclick="closeCtx(); openCluster('${esc(c.l2)}')">Open cluster ${esc(c.l2)}</button></div>`;
 }
 function ctxMark(x, y){
   const im = $('#cthumb'), cv = $('#cdots'); if (!im || !cv) return;
   cv.width = im.clientWidth; cv.height = im.clientHeight; const g = cv.getContext('2d');
   g.strokeStyle = '#dc2626'; g.lineWidth = 2; g.beginPath(); g.arc(x*cv.width, y*cv.height, 7, 0, 7); g.stroke();
 }
-async function ctxLabel(id){ const l = $('#clab').value; await labelCells([id], l, 'context'); toast(`labelled ${id} as ${l}`); closeCtx(); }
-loadTaxonomy().then(loadList); propStatus();
+async function ctxLabel(id){ const l = $('#clab').value; if (l==='__new') return; await labelCells([id], l, 'context'); toast(`labelled ${id} as ${nm(l)}`); closeCtx(); }
+loadTaxonomy().then(showSlides); progress(); propStatus();
 </script>
 </body>
 </html>
