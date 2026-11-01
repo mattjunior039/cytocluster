@@ -781,6 +781,47 @@ def review_serve(config: str = ConfigOpt, overrides: list[str] = OverOpt):
     uvicorn.run(a, host=r.host, port=int(r.port), log_level="warning")
 
 
+@app.command("review-pack")
+def review_pack(config: str = ConfigOpt, overrides: list[str] = OverOpt,
+                out: str = typer.Option(None, help="default: <outputs>/review/portable"),
+                wheel: str = typer.Option(None, help="cytocluster wheel to ship (python -m pip wheel --no-deps .)"),
+                workers: int = typer.Option(16, help="parallel shard readers")):
+    """Write a self-contained review package (bundle + the crops it shows + launcher) that runs on any computer."""
+    from omegaconf import OmegaConf
+
+    from cytocluster.review.pack import pack_bundle
+
+    cfg, _ = _setup("review-pack", config, overrides)
+    r = cfg.review
+    dst = Path(out) if out else outputs_dir(cfg, "review") / "portable"
+    settings = {"accept_lower": float(r.purity_accept_lower), "reject_upper": float(r.purity_reject_upper),
+                "batch_n": int(r.purity_sample), "active": OmegaConf.to_container(cfg.active) if "active" in cfg else {},
+                "run": str(cfg.run.tag)}
+    info = pack_bundle(outputs_dir(cfg, "review", "bundle"), dst, _taxonomy_path(cfg), settings, wheel, workers)
+    typer.echo(f"{dst}: {info['cells']} cells, {info['shards']} shards, {info['bytes'] / 1e9:.2f} GB")
+
+
+@app.command("review-open")
+def review_open(package: str = typer.Argument(..., help="folder written by review-pack"),
+                db: str = typer.Option(None, help="default: <package>/review.sqlite"),
+                port: int = typer.Option(8765)):
+    """Serve the review app from a portable package (localhost only)."""
+    from cytocluster.review.pack import serve_package
+
+    serve_package(package, db, port=port)
+
+
+@app.command("review-merge")
+def review_merge(src: list[str] = typer.Argument(..., help="reviewers' review.sqlite files"),
+                 config: str = ConfigOpt, overrides: list[str] = OverOpt):
+    """Append reviewers' labels/votes (from portable packages) to the project review DB; safe to repeat."""
+    from cytocluster.review.pack import merge_db
+
+    cfg, _ = _setup("review-merge", config, overrides)
+    for s in src:
+        typer.echo(f"{s}: {merge_db(s, review_db(cfg))}")
+
+
 @app.command()
 def propagate(config: str = ConfigOpt, overrides: list[str] = OverOpt):
     """Spread accepted cluster labels + individual cell labels over the kNN graph; flag likely label errors."""

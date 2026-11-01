@@ -37,3 +37,4 @@ __pycache__/
 ._*
 .cache/
 tmp/
+dist/

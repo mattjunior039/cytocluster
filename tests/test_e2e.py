@@ -208,3 +208,27 @@ def _exercise_app(out, bundle):
     audit = client.app.state.store.query("SELECT reviewer FROM audit")
     assert audit and all(a["reviewer"] == "MF" for a in audit)
     assert np.isfinite(st["lower"])
+    _check_pack(out, bundle, client, db, nb3[0]["cell_id"])
+
+
+def _check_pack(out, bundle, client, db, cell_id):
+    import sqlite3
+
+    from fastapi.testclient import TestClient
+
+    from cytocluster.config import PACKAGE_ROOT
+    from cytocluster.review.app import create_app
+    from cytocluster.review.pack import merge_db, pack_bundle
+
+    pk = out / "portable"
+    info = pack_bundle(bundle, pk, PACKAGE_ROOT / "configs" / "taxonomy.yaml", {"active": {"cold_start": 5}}, workers=2)
+    assert info["cells"] > 0 and (pk / "start.py").exists() and (pk / "settings.json").exists()
+    assert not pd.read_parquet(pk / "bundle" / "crop_index.parquet").shard_dir.str.startswith("/").any()
+    pc = TestClient(create_app(str(pk / "bundle"), str(pk / "review.sqlite"), str(pk / "taxonomy.yaml")))
+    assert pc.get(f"/img/{cell_id}.jpg").content == client.get(f"/img/{cell_id}.jpg").content
+    assert len(pc.get("/api/al/next").json()["cells"]) > 0
+    pc.post(f"/api/cell/{cell_id}/label", json={"label": "rbc", "context": "al"}, headers={"X-Reviewer": "PATH"})
+    n = lambda t: sqlite3.connect(db).execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]  # noqa: E731
+    before = n("cell_label")
+    assert merge_db(pk / "review.sqlite", db)["cell_label"] == 1 and n("cell_label") == before + 1
+    assert merge_db(pk / "review.sqlite", db)["cell_label"] == 0                     # idempotent

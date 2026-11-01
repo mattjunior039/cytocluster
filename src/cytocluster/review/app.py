@@ -101,6 +101,8 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
     exemplars = pd.read_parquet(b / "exemplars.parquet")
     pool = pd.read_parquet(b / "purity_pool.parquet")
     crop_index = pd.read_parquet(b / "crop_index.parquet")
+    rel = ~crop_index.shard_dir.map(os.path.isabs)
+    crop_index.loc[rel, "shard_dir"] = [str(b / d) for d in crop_index.shard_dir[rel]]   # portable packages
     rare = pd.read_parquet(b / "rare.parquet") if (b / "rare.parquet").exists() else pd.DataFrame()
     neighbours = {lvl: pd.read_parquet(b / f"neighbours_{lvl}.parquet") for lvl in ("l1", "l2")
                   if (b / f"neighbours_{lvl}.parquet").exists()}
