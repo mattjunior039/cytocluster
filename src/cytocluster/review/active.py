@@ -349,9 +349,18 @@ class Queue:
             self._skip = self.cluster_mask(junk, keep) | self.lookalike(lab, np.arange(len(lab)))
         return self._skip
 
-    def next(self, cell_labels: dict, n: int | None = None, exclude=(), junk=(), keep=()) -> pd.DataFrame:
+    def slide_of(self) -> np.ndarray:
+        if "slide_uid" in self.meta:
+            return self.meta.slide_uid.astype(str).to_numpy()
+        return self.meta.cell_id.astype(str).str.rsplit("_", n=1).str[0].to_numpy()
+
+    def next(self, cell_labels: dict, n: int | None = None, exclude=(), junk=(), keep=(),
+             slide: str | None = None) -> pd.DataFrame:
+        """Next batch; ``slide`` restricts it to that slide's pool cells (the model still learns from all labels)."""
         lab = self.labels(cell_labels)
         excl = self.skipped(lab, junk, keep).copy()
+        if slide:
+            excl |= self.slide_of() != str(slide)
         ex = pd.Index([str(c) for c in exclude])
         excl[self.pos[ex[ex.isin(self.pos.index)]].to_numpy()] = True
         n_lab = int(pd.Series(lab).notna().sum())

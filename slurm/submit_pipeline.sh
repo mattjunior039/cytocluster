@@ -13,6 +13,7 @@
 #             RARE_JOB=<jobid> makes review-build also wait for a still-running rare job.
 #   review  : name -> review-build (resume after cluster + rare are done)
 #   atypia  : atypia probe(GPU) -> review-build (needs embed + cluster done; RARE_JOB as for relabel)
+#   slides  : review-slides only (slide-by-slide tables + thumbnails; every review-build above is followed by it)
 #   all     : prep -> bench -> cluster  (SSL is submitted separately; it takes days)
 # Env: AFTER=<jobid[:jobid]> makes the phase's first job wait for those jobs; EMBED_CPUS/EMBED_MEM (8/48G) per
 #      embed task; BATCH_TIME (24:00:00); BATCH_MEM (default 64G) for
@@ -81,6 +82,11 @@ post() {  # everything after embedding; re-runnable on its own
   b=$(sub "${1:-}" --cpus-per-task=8 --mem="${BATCH_MEM:-64G}" --time=$BATCH_TIME -- batch)
   recluster "$b"
 }
+rbuild() {  # review-build -> review-slides (per-slide tables + thumbnails; must follow every rebuild)
+  local v
+  v=$(sub "${1:-}" --cpus-per-task=16 --mem=$RV_MEM --time=6:00:00 -- review-build)
+  sub "$v" --cpus-per-task=8 --mem=$RV_MEM --time=3:00:00 -- review-slides
+}
 recluster() {  # cluster -> rare + name -> review-build on the existing batch-corrected embeddings
   local c r n a
   # short limits + modest memory let the backfill scheduler start these much sooner on the free account
@@ -88,23 +94,23 @@ recluster() {  # cluster -> rare + name -> review-build on the existing batch-co
   r=$(sub "$c" --cpus-per-task=24 --mem=$CL_MEM --time=8:00:00 -- rare)
   n=$(sub "$c" $GPU --cpus-per-task=8 --mem=64G --time=$GPU_TIME -- name)
   a=$(sub "${1:-}" $GPU --cpus-per-task=8 --mem=96G --time=$GPU_TIME -- atypia)  # raw embeddings only
-  sub "$r:$n:$a" --cpus-per-task=16 --mem=$RV_MEM --time=6:00:00 -- review-build
+  rbuild "$r:$n:$a"
 }
 relabel() {
   local c n
   c=$(sub "${1:-}" --cpus-per-task=24 --mem=$CL_MEM --time=12:00:00 -- cluster)
   n=$(sub "$c" $GPU --cpus-per-task=8 --mem=64G --time=$GPU_TIME -- name)
-  sub "$n${RARE_JOB:+:$RARE_JOB}" --cpus-per-task=16 --mem=$RV_MEM --time=6:00:00 -- review-build
+  rbuild "$n${RARE_JOB:+:$RARE_JOB}"
 }
 review() {
   local n
   n=$(sub "${1:-}" $GPU --cpus-per-task=8 --mem=64G --time=$GPU_TIME -- name)
-  sub "$n" --cpus-per-task=16 --mem=$RV_MEM --time=6:00:00 -- review-build
+  rbuild "$n"
 }
 atypiaphase() {
   local a
   a=$(sub "${1:-}" $GPU --cpus-per-task=8 --mem=96G --time=$GPU_TIME -- atypia)
-  sub "$a${RARE_JOB:+:$RARE_JOB}" --cpus-per-task=16 --mem=$RV_MEM --time=6:00:00 -- review-build
+  rbuild "$a${RARE_JOB:+:$RARE_JOB}"
 }
 sslphase() {
   local e c
@@ -124,6 +130,7 @@ case "$PHASE" in
   relabel) relabel "${AFTER:-}" ;;
   review)  review "${AFTER:-}" ;;
   atypia)  atypiaphase "${AFTER:-}" ;;
+  slides)  sub "${AFTER:-}" --cpus-per-task=8 --mem=$RV_MEM --time=3:00:00 -- review-slides ;;
   all)     j=$(prep "${AFTER:-}"); j=$(bench "$j"); cluster "$j" ;;
   *) sed -n 2,20p "$0"; exit 1 ;;
 esac

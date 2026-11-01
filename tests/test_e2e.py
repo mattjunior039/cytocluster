@@ -73,7 +73,8 @@ def test_full_pipeline(pipeline, monkeypatch):
     assert "atypia_enrichment" in pd.read_parquet(bundle / "clusters.parquet")
     cand = pd.read_parquet(bundle / "rare.parquet")
     assert cand.why.str.contains("atypia").sum() >= 3 and cand.cell_id.is_unique
-    _exercise_app(out, bundle)
+    db = _exercise_app(out, bundle)
+    _check_slides(out, bundle, db, run)
     lab = pd.read_parquet(out / "cluster" / "cells.parquet")[["cell_id"]].iloc[::2]
     lab["label"] = np.where(np.arange(len(lab)) % 3 == 0, "asc_h_hsil", "benign_unspecified")
     (out / "labels").mkdir(exist_ok=True)
@@ -208,27 +209,61 @@ def _exercise_app(out, bundle):
     audit = client.app.state.store.query("SELECT reviewer FROM audit")
     assert audit and all(a["reviewer"] == "MF" for a in audit)
     assert np.isfinite(st["lower"])
-    _check_pack(out, bundle, client, db, nb3[0]["cell_id"])
+    assert client.get("/api/slides").status_code == 404            # no slide tables yet
+    return db
 
 
-def _check_pack(out, bundle, client, db, cell_id):
+def _check_slides(out, bundle, db, run):
+    """Slide-by-slide review: tables, thumbnails, composition, any-cell crops, WSI context, slide AL, merge."""
+    import shutil
     import sqlite3
 
     from fastapi.testclient import TestClient
 
     from cytocluster.config import PACKAGE_ROOT
     from cytocluster.review.app import create_app
-    from cytocluster.review.pack import merge_db, pack_bundle
+    from cytocluster.review.merge import merge_db
 
-    pk = out / "portable"
-    info = pack_bundle(bundle, pk, PACKAGE_ROOT / "configs" / "taxonomy.yaml", {"active": {"cold_start": 5}}, workers=2)
-    assert info["cells"] > 0 and (pk / "start.py").exists() and (pk / "settings.json").exists()
-    assert not pd.read_parquet(pk / "bundle" / "crop_index.parquet").shard_dir.str.startswith("/").any()
-    pc = TestClient(create_app(str(pk / "bundle"), str(pk / "review.sqlite"), str(pk / "taxonomy.yaml")))
-    assert pc.get(f"/img/{cell_id}.jpg").content == client.get(f"/img/{cell_id}.jpg").content
-    assert len(pc.get("/api/al/next").json()["cells"]) > 0
-    pc.post(f"/api/cell/{cell_id}/label", json={"label": "rbc", "context": "al"}, headers={"X-Reviewer": "PATH"})
+    run("review-slides", "--workers", "2", "--thumb-px", "256")
+    sl = pd.read_parquet(bundle / "slides.parquet")
+    assert len(sl) == 2 and sl.n_cells.sum() == len(pd.read_parquet(out / "cluster" / "cells.parquet"))
+    assert (sl.width == 2048).all() and (bundle / "slides" / f"{sl.slide_uid[0]}.jpg").exists()
+    tax = str(PACKAGE_ROOT / "configs" / "taxonomy.yaml")
+    db2 = out / "review" / "second.sqlite"
+    c = TestClient(create_app(str(bundle), str(db2), tax, active={"cold_start": 5},
+                              crops_dir=str(out / "crops"), manifest_path=str(out / "manifest" / "manifest.parquet")))
+    H = {"X-Reviewer": "PATH"}
+    uid = c.get("/api/slides").json()["slides"][0]["slide_uid"]
+    s = c.get(f"/api/slide/{uid}").json()
+    assert s["composition"] and abs(sum(r["frac"] for r in s["composition"]) - 1) < 1e-6 and s["al_pool"] > 0
+    assert c.get("/api/slide/nope").status_code == 404
+    assert c.get(f"/api/slide/{uid}/thumb.jpg").headers["content-type"] == "image/jpeg"
+    l2 = s["composition"][0]["l2"]
+    cells = c.get(f"/api/slide/{uid}/cells", params={"l2": l2, "n": 500}).json()["cells"]
+    assert cells and all(x["l2"] == l2 and x["cell_id"].startswith(uid) for x in cells)
+    pts = c.get(f"/api/slide/{uid}/points", params={"l2": l2}).json()["points"]
+    assert len(pts) == len(cells) and all(0 <= x <= 1 and 0 <= y <= 1 for x, y in pts)
+    b2 = out / "bundle_small"                                        # crops outside the bundle come from the store
+    shutil.copytree(bundle, b2)
+    ci = pd.read_parquet(bundle / "crop_index.parquet")
+    ci.head(1).to_parquet(b2 / "crop_index.parquet")
+    t = next(x["cell_id"] for x in cells if x["cell_id"] != ci.cell_id.iat[0])
+    cs = TestClient(create_app(str(b2), str(out / "review" / "x.sqlite"), tax, crops_dir=str(out / "crops")))
+    assert cs.get(f"/img/{t}.jpg").content == c.get(f"/img/{t}.jpg").content
+    assert TestClient(create_app(str(b2), str(out / "review" / "x.sqlite"), tax)).get(f"/img/{t}.jpg").status_code == 404
+    ctx = c.get(f"/api/cell/{cells[0]['cell_id']}/context.jpg", params={"fov": 100, "px": 256})
+    assert ctx.status_code == 200 and ctx.headers["content-type"] == "image/jpeg"
+    info = c.get(f"/api/cell/{cells[0]['cell_id']}/info").json()
+    assert info["slide_uid"] == uid and 0 <= info["x"] <= 1
+    assert c.get("/api/cell/nope_1/context.jpg").status_code == 404
+    al = c.get("/api/al/next", params={"slide": uid, "n": 4}).json()["cells"]
+    assert al and all(x["cell_id"].startswith(uid + "_") for x in al)
+    assert c.post(f"/api/slide/{uid}/review", json={"status": "reviewed", "impression": "NILM"}, headers=H).json()["ok"]
+    assert [x["status"] for x in c.get("/api/slides").json()["slides"] if x["slide_uid"] == uid] == ["reviewed"]
+    assert c.get("/api/progress").json()["slides_reviewed"] == 1
+    c.post(f"/api/cell/{al[0]['cell_id']}/label", json={"label": "rbc", "context": "slide"}, headers=H)
     n = lambda t: sqlite3.connect(db).execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]  # noqa: E731
     before = n("cell_label")
-    assert merge_db(pk / "review.sqlite", db)["cell_label"] == 1 and n("cell_label") == before + 1
-    assert merge_db(pk / "review.sqlite", db)["cell_label"] == 0                     # idempotent
+    added = merge_db(db2, db)
+    assert added["cell_label"] == 1 and added["slide_review"] == 1 and n("cell_label") == before + 1
+    assert set(merge_db(db2, db).values()) == {0}                   # idempotent

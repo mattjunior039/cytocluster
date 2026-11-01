@@ -32,6 +32,16 @@
   .grid img.sel { border-color:var(--acc); }
   .why { color:var(--fg); font-weight:600; } .counts td { padding:0 8px 0 0; font-size:12px; }
   #side { flex:0 0 auto; max-width:40vw; min-width:220px; } #main { min-width:0; }
+  .thumbwrap { position:relative; display:inline-block; max-width:100%; } .thumbwrap img { display:block; max-width:100%; max-height:46vh; border:1px solid #ddd; }
+  .thumbwrap canvas { position:absolute; left:0; top:0; pointer-events:none; }
+  table.comp { border-collapse:collapse; font-size:12px; } table.comp td, table.comp th { padding:2px 8px; border-bottom:1px solid #eee; text-align:left; }
+  table.comp tr.c { cursor:pointer; } table.comp tr.c:hover { background:#f4f7ff; } table.comp tr.on { background:#e8efff; }
+  .enr { color:var(--bad); font-weight:600; } .depl { color:var(--mut); }
+  .bar { position:sticky; top:0; background:var(--bg); padding:6px 0; z-index:2; border-bottom:1px solid #eee; }
+  #ctx { position:fixed; inset:0; background:rgba(0,0,0,.55); display:none; z-index:10; overflow:auto; }
+  #ctx .box { background:#fff; margin:3vh auto; max-width:1180px; padding:14px 18px; border-radius:8px; }
+  #ctx .views { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-start; } #ctx .views img { width:360px; max-width:100%; border:1px solid #ddd; background:#eee; }
+  #ctx .views figure { margin:0; font-size:12px; color:var(--mut); }
   @media (max-width: 800px) {
     body { flex-direction:column; }
     #side { width:auto; max-width:none; max-height:38vh; border-right:0; border-bottom:1px solid #ddd; }
@@ -43,15 +53,16 @@
 <div id="side">
   <header>
     <div class="row"><b>CytoCluster</b>
-      <span class="tabs"><button id="t-l1" class="on" onclick="setLevel('l1')">L1</button><button id="t-l2" onclick="setLevel('l2')">L2</button><button id="t-rare" onclick="showRare()" title="unsupervised outliers + top atypia-probe cells per slide">Candidates</button><button id="t-al" onclick="showAL()" title="active learning: the cells whose labels would teach the model most">Label next</button></span>
+      <span class="tabs"><button id="t-l1" class="on" onclick="setLevel('l1')">L1</button><button id="t-l2" onclick="setLevel('l2')">L2</button><button id="t-rare" onclick="showRare()" title="unsupervised outliers + top atypia-probe cells per slide">Candidates</button><button id="t-al" onclick="showAL('')" title="active learning: the cells whose labels would teach the model most">Label next</button><button id="t-slides" onclick="showSlides()" title="review one slide at a time">Slides</button></span>
     </div>
     <div class="row" style="margin-top:6px">Reviewer <input id="who" size="10" placeholder="initials"></div>
     <div id="prog" class="mut" style="margin-top:6px"></div>
   </header>
   <div id="list"></div>
 </div>
-<div id="main"><p class="mut">Select a cluster on the left. Click images in the purity batch that do <b>not</b> match the proposed label, then submit.</p></div>
+<div id="main"><p class="mut">Select a cluster on the left. Click images in the purity batch that do <b>not</b> match the proposed label, then submit. <b>Double-click any cell</b> to see it in its slide.</p></div>
 <div id="toast"></div>
+<div id="ctx" onclick="if(event.target.id==='ctx') closeCtx()"><div class="box" id="ctxbox"></div></div>
 <script>
 let level = 'l1', taxonomy = [], current = null, batch = [], off = new Set();
 const $ = s => document.querySelector(s);
@@ -65,7 +76,7 @@ const img = (id, cls='') => `<img src="/img/${encodeURIComponent(id)}.jpg" data-
 
 async function loadTaxonomy(){ taxonomy = (await api('/api/taxonomy')).classes; }
 async function progress(){ const p = await api('/api/progress'); $('#prog').textContent = `accepted L1 ${p.accepted.l1||0}/${p.clusters.l1||0} · L2 ${p.accepted.l2||0}/${p.clusters.l2||0} · cells covered ${p.cells_in_accepted_l2.toLocaleString()}`; }
-const TABS = ['l1','l2','rare','al'];
+const TABS = ['l1','l2','rare','al','slides'];
 function setLevel(l){ level=l; for (const t of TABS) $('#t-'+t).classList.toggle('on', t===l); loadList(); }
 async function loadList(){
   const cs = await api('/api/clusters?level='+level);
@@ -153,19 +164,22 @@ async function alStatus(){
     <br>${s.skipped ? `${s.skipped.toLocaleString()} non-diagnostic pool cells skipped (${(s.skipped_clusters||0).toLocaleString()} in junk clusters, the rest RBC/artifact look-alikes)` : 'tip: triage the L1/L2 tabs first (Debris/artifact, or label a cluster rbc) so this queue skips that material'}</div></div>
     <div class="cl"><table class="counts">${rows||'<tr><td class="mut">no labels yet</td></tr>'}</table></div>`;
 }
-async function showAL(){
-  level='al'; for (const t of TABS) $('#t-'+t).classList.toggle('on', t==='al');
-  const r = await api('/api/al/next').catch(e => ({error: e.message}));
+let alSlide = '';
+async function showAL(slide){
+  if (slide !== undefined) alSlide = slide;
+  level='al'; for (const t of TABS) $('#t-'+t).classList.toggle('on', t===(alSlide?'slides':'al'));
+  const r = await api('/api/al/next' + (alSlide ? '?slide='+encodeURIComponent(alSlide) : '')).catch(e => ({error: e.message}));
   if (r.error) { $('#main').innerHTML = `<p class="mut">${esc(r.error)}</p>`; return; }
   alCells = r.cells; alStatus();
   const opts = taxonomy.map(t => `<option>${esc(t.id)}</option>`).join('');
   const cap = c => `<span class="why">${esc(c.reason)}</span>${c.pred?`<br>model: ${esc(c.pred)} ${pct(c.p_pred)}`:''}<br>${c.cell_area_um2!=null?`${(+c.cell_area_um2).toFixed(0)} µm²`:''}${c.nc_ratio!=null?` · N:C ${(+c.nc_ratio).toFixed(2)}`:''} · ${esc(c.l2||'')}`;
-  $('#main').innerHTML = `<h2>Label next</h2><p class="mut">Cells chosen because their labels teach the model most. Select cells (blue), then label them; the next batch loads when this one is done. <b>Unsure</b> removes a cell from the queue without teaching the model.</p>
+  const head = alSlide ? `<h2>Label next · slide ${esc(alSlide)}</h2><div class="row"><button onclick="openSlide('${esc(alSlide)}')">← back to slide</button><button onclick="showAL('')">whole cohort instead</button></div>` : '<h2>Label next</h2>';
+  $('#main').innerHTML = `${head}<p class="mut">Cells chosen because their labels teach the model most. Select cells (blue), then label them; the next batch loads when this one is done. <b>Unsure</b> removes a cell from the queue without teaching the model.</p>
     <div class="row"><select id="allab">${opts}</select><button class="primary" onclick="alApply()">Apply to selected</button>
       <button onclick="alAgree()" title="label each selected cell (all cells if none selected) with the model's prediction">Agree with model</button>
       <button onclick="alApply('debris_artifact')">Artifact</button><button onclick="alApply('unsure')">Unsure</button>
       <button onclick="alSelectAll()">Select all</button><button onclick="showAL()">Skip batch</button></div>
-    <div class="grid" id="al">${alCells.map(c => `<figure class="card">${img(c.cell_id)}${cap(c)}</figure>`).join('') || '<span class="mut">pool exhausted</span>'}</div>`;
+    <div class="grid" id="al">${alCells.map(c => `<figure class="card">${img(c.cell_id)}${cap(c)}</figure>`).join('') || `<span class="mut">${alSlide?'nothing left to label from this slide\'s share of the pool':'pool exhausted'}</span>`}</div>`;
   selectable('#al', 'sel');
 }
 function alSelectAll(){ $('#al').querySelectorAll('img').forEach(i => { off.add(i.dataset.id); i.classList.add('sel'); }); }
@@ -185,6 +199,128 @@ async function alAgree(){
   for (const id of ok) await post(`/api/cell/${encodeURIComponent(id)}/label`, {label: pred[id], context: 'active-agree'});
   alDone(ok, 'model prediction');
 }
+// ---- slide by slide
+const IMPRESSIONS = ['NILM','ASC-US','LSIL','ASC-H','HSIL','SCC','AGC','Unsatisfactory','Unsure'];
+let slideList = [], slideSort = localStorage.getItem('slideSort') || 'atypia', curSlide = null, slideData = null;
+const fmtN = v => v==null ? '' : (+v).toLocaleString();
+async function showSlides(){
+  level='slides'; alSlide=''; for (const t of TABS) $('#t-'+t).classList.toggle('on', t==='slides');
+  const r = await api('/api/slides').catch(e => ({error: e.message}));
+  if (r.error) { $('#list').innerHTML=''; $('#main').innerHTML = `<p class="mut">${esc(r.error)}</p>`; return; }
+  slideList = r.slides; renderSlideList();
+  if (!curSlide) $('#main').innerHTML = `<h2>Slide by slide</h2><p class="mut">Pick a slide on the left. For each slide: look at which clusters it is enriched for, check its candidate cells, label its share of the <i>Label next</i> queue, then record your impression and mark it reviewed. Double-click any cell to see it in the slide.</p>`;
+  else openSlide(curSlide);
+}
+function renderSlideList(){
+  const key = {atypia: s => -(s.n_high_atypia||0), rare: s => -(s.n_high_rare||0), size: s => -s.n_cells, todo: s => (s.status?1:0) - (s.n_high_atypia||0)/1e6, id: s => s.slide_uid}[slideSort];
+  const L = [...slideList].sort((a,b) => { const x=key(a), y=key(b); return x<y?-1:x>y?1:0; });
+  const done = slideList.filter(s => s.status).length;
+  $('#list').innerHTML = `<div class="cl mut">${done}/${slideList.length} slides reviewed · sort <select onchange="slideSort=this.value; localStorage.setItem('slideSort', this.value); renderSlideList()">${['atypia','rare','size','todo','id'].map(k => `<option ${k===slideSort?'selected':''}>${k}</option>`).join('')}</select></div>` +
+    L.map(s => `<div class="cl ${curSlide===s.slide_uid?'sel':''}" onclick="openSlide('${esc(s.slide_uid)}')"><b>${esc(s.slide_uid)}</b>${s.status?`<span class="pill accepted">${esc(s.impression||s.status)}</span>`:''}
+      <div class="meta">${fmtN(s.n_cells)} cells · ${s.n_high_atypia!=null?`${s.n_high_atypia} high-atypia · `:''}${s.n_high_rare!=null?`${s.n_high_rare} high-outlier · `:''}${s.cell_labels} labelled</div></div>`).join('');
+}
+async function openSlide(uid){
+  curSlide = uid; alSlide = ''; level='slides'; for (const t of TABS) $('#t-'+t).classList.toggle('on', t==='slides');
+  if (!slideList.length) return showSlides();
+  renderSlideList();
+  const d = slideData = await api('/api/slide/'+encodeURIComponent(uid)); const s = d.slide;
+  const opts = taxonomy.map(t => `<option>${esc(t.id)}</option>`).join('');
+  const mm = v => (v*s.mpp/1000).toFixed(1);
+  const last = d.reviews.length ? d.reviews[d.reviews.length-1] : null;
+  const comp = d.composition.map(c => `<tr class="c" data-l2="${esc(c.l2)}" onclick="slideCluster('${esc(c.l2)}')"><td><b>${esc(c.l2)}</b></td>
+      <td>${c.label?`<span class="pill ${esc(c.status||'')}">${esc(c.label)}</span>`:(c.name?`<span class="mut">${esc(c.name)}?</span>`:'')}</td>
+      <td>${fmtN(c.n)}</td><td>${(c.frac*100).toFixed(1)}%</td><td class="${c.enrichment>=2?'enr':c.enrichment<0.5?'depl':''}">×${(+c.enrichment).toFixed(1)}</td></tr>`).join('');
+  $('#main').innerHTML = `
+    <h2>Slide ${esc(uid)} <span class="mut" style="font-size:14px">${fmtN(s.n_cells)} cells · ${s.n_l2} clusters · ${mm(s.width)} × ${mm(s.height)} mm${last?` · last impression <b>${esc(last.impression||last.status)}</b> by ${esc(last.reviewer)}`:''}</span></h2>
+    <div class="bar row"><select id="slab">${opts}</select><button class="primary" onclick="slideApply()">Label selected cells</button>
+      <button onclick="slideApply('debris_artifact')">Artifact</button><span class="mut" id="nsel">click cells to select · double-click for context</span></div>
+    <div class="row" style="align-items:flex-start; gap:18px">
+      <div><div class="thumbwrap" id="tw"><img id="thumb" src="/api/slide/${encodeURIComponent(uid)}/thumb.jpg" onload="drawDots()" onerror="this.alt='no thumbnail'"><canvas id="dots"></canvas></div>
+        <div class="mut" id="dotlab">dots: candidate cells</div>
+        <div class="row" style="margin-top:6px"><button onclick="slideDots('candidates')">show candidates</button><button onclick="slideDots('')">show all cells</button></div></div>
+      <div><h3 style="margin-top:0">Composition <span class="mut" style="text-transform:none">(× = enrichment over the cohort; click a row)</span></h3>
+        <div style="max-height:46vh; overflow:auto"><table class="comp"><tr><th>cluster</th><th>label</th><th>cells</th><th>share</th><th>×</th></tr>${comp}</table></div></div>
+    </div>
+    <div id="sc"></div>
+    <h3>Candidates on this slide (${d.candidates.length})</h3>
+    <div class="grid" id="scand">${d.candidates.map(c => `<figure class="card">${img(c.cell_id)}<span class="why">${esc(c.why||'')}</span><br>${esc(c.l2||'')}</figure>`).join('') || '<span class="mut">none</span>'}</div>
+    <h3>Label next from this slide</h3>
+    <div class="row"><button class="primary" onclick="showAL('${esc(uid)}')">Label next (${d.al_pool} pool cells on this slide)</button><span class="mut">the model still learns from every label you give</span></div>
+    <h3>Slide impression</h3>
+    <div class="row"><select id="simp">${IMPRESSIONS.map(i => `<option ${last&&last.impression===i?'selected':''}>${i}</option>`).join('')}</select>
+      <input id="snote" placeholder="note" size="40" value="${esc(last?last.note:'')}"><button class="primary" onclick="slideReviewed()">Mark reviewed → next slide</button></div>`;
+  selectableAll(); slideDots('candidates');
+}
+function selectableAll(){
+  off = new Set(); const n = () => { const e=$('#nsel'); if (e) e.textContent = off.size ? `${off.size} selected` : 'click cells to select · double-click for context'; };
+  $('#main').querySelectorAll('.grid img').forEach(i => i.onclick = () => { const id=i.dataset.id; off.has(id)?off.delete(id):off.add(id); i.classList.toggle('sel'); n(); }); n();
+}
+let dots = [], dotColor = '#06b6d4';
+async function slideDots(what, l2=''){
+  const r = await api(`/api/slide/${encodeURIComponent(curSlide)}/points?what=${what}&l2=${encodeURIComponent(l2)}`);
+  dots = r.points; dotColor = what==='candidates' ? '#dc2626' : l2 ? '#2563eb' : '#16a34a';
+  const e = $('#dotlab'); if (e) e.textContent = `dots: ${what==='candidates'?'candidate cells':l2?'cluster '+l2:'all cells (sample)'} (${dots.length})`;
+  drawDots();
+}
+function drawDots(){
+  const im = $('#thumb'), cv = $('#dots'); if (!im || !cv || !im.complete || !im.naturalWidth) return;
+  cv.width = im.clientWidth; cv.height = im.clientHeight; const g = cv.getContext('2d'); g.fillStyle = dotColor;
+  const r = dots.length > 500 ? 1.5 : 3;
+  for (const [x,y] of dots) { g.beginPath(); g.arc(x*cv.width, y*cv.height, r, 0, 7); g.fill(); }
+}
+window.addEventListener('resize', drawDots);
+async function slideCluster(l2){
+  document.querySelectorAll('table.comp tr.c').forEach(t => t.classList.toggle('on', t.dataset.l2===l2));
+  const r = await api(`/api/slide/${encodeURIComponent(curSlide)}/cells?l2=${encodeURIComponent(l2)}&n=48`);
+  const c = slideData.composition.find(x => x.l2===l2) || {};
+  $('#sc').innerHTML = `<h3>${esc(l2)} on this slide: ${fmtN(c.n)} cells (random ${r.cells.length}) <button onclick="setLevel('l2'); openCluster('${esc(l2)}')">open cluster</button> <button onclick="slideCluster('${esc(l2)}')">another sample</button></h3>
+    <div class="grid" id="scg">${r.cells.map(x => img(x.cell_id)).join('')}</div>`;
+  selectableAll(); slideDots('', l2);
+}
+async function slideApply(l){
+  l = l || $('#slab').value; const ids = [...off]; if (!ids.length) return toast('select cells first');
+  await labelCells(ids, l, 'slide'); toast(`labelled ${ids.length} as ${l}`);
+  ids.forEach(id => $('#main').querySelectorAll(`img[data-id="${CSS.escape(id)}"]`).forEach(i => { i.classList.remove('sel'); i.style.opacity = .35; i.title = id + ' — ' + l; }));
+  off = new Set(); const e=$('#nsel'); if (e) e.textContent = 'click cells to select · double-click for context';
+}
+async function slideReviewed(){
+  await post(`/api/slide/${encodeURIComponent(curSlide)}/review`, {status:'reviewed', impression:$('#simp').value, note:$('#snote').value});
+  toast('slide reviewed'); const r = await api('/api/slides'); slideList = r.slides;
+  const key = {atypia: s => -(s.n_high_atypia||0), rare: s => -(s.n_high_rare||0), size: s => -s.n_cells, todo: s => -(s.n_high_atypia||0), id: s => s.slide_uid}[slideSort];
+  const next = [...slideList].filter(s => !s.status).sort((a,b) => { const x=key(a), y=key(b); return x<y?-1:x>y?1:0; })[0];
+  next ? openSlide(next.slide_uid) : (curSlide = null, showSlides());
+}
+
+// ---- cell in its slide (double-click any cell image)
+document.addEventListener('dblclick', e => { const i = e.target.closest('img[data-id]'); if (i) { e.preventDefault(); openCtx(i.dataset.id); } });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeCtx(); });
+function closeCtx(){ $('#ctx').style.display = 'none'; }
+async function openCtx(id){
+  const box = $('#ctxbox'); $('#ctx').style.display = 'block';
+  box.innerHTML = `<p class="mut">loading ${esc(id)}…</p>`;
+  const c = await api(`/api/cell/${encodeURIComponent(id)}/info`).catch(e => ({error: e.message}));
+  if (c.error) { box.innerHTML = `<p class="mut">No slide context for ${esc(id)}: ${esc(c.error)}</p><button onclick="closeCtx()">close</button>`; return; }
+  const ctx = f => `/api/cell/${encodeURIComponent(id)}/context.jpg?fov=${f}`;
+  const opts = taxonomy.map(t => `<option>${esc(t.id)}</option>`).join('');
+  const labs = (c.labels||[]).map(l => `${esc(l.label)} (${esc(l.reviewer)})`).join(', ');
+  box.innerHTML = `<div class="row" style="justify-content:space-between"><h2>${esc(id)}</h2><button onclick="closeCtx()">close ✕</button></div>
+    <div class="mut">slide <b>${esc(c.slide_uid)}</b> · cluster ${esc(c.l1)} / <b>${esc(c.l2)}</b>${c.area_um2!=null?` · ${(+c.area_um2).toFixed(0)} µm²`:''}${c.atypia_score!=null?` · atypia ${(+c.atypia_score).toFixed(2)}`:''}${c.rare_score!=null?` · outlier ${(+c.rare_score).toFixed(2)}`:''}${labs?` · labels: ${labs}`:''}</div>
+    <div class="views" style="margin-top:8px">
+      <figure>${`<img src="/img/${encodeURIComponent(id)}.jpg" style="width:180px">`}<figcaption>crop the model saw</figcaption></figure>
+      <figure><img src="${ctx(150)}"><figcaption>150 µm around the cell (ring = cell)</figcaption></figure>
+      <figure><img src="${ctx(600)}"><figcaption>600 µm neighbourhood</figcaption></figure>
+      <figure><div class="thumbwrap"><img id="cthumb" src="/api/slide/${encodeURIComponent(c.slide_uid)}/thumb.jpg" style="width:260px" onload="ctxMark(${c.x},${c.y})"><canvas id="cdots"></canvas></div><figcaption>position on the slide</figcaption></figure>
+    </div>
+    <div class="row" style="margin-top:10px"><select id="clab">${opts}</select><button class="primary" onclick="ctxLabel('${esc(id)}')">Label this cell</button>
+      <button onclick="closeCtx(); openSlide('${esc(c.slide_uid)}')">Open this slide</button>
+      <button onclick="closeCtx(); setLevel('l2'); openCluster('${esc(c.l2)}')">Open cluster ${esc(c.l2)}</button></div>`;
+}
+function ctxMark(x, y){
+  const im = $('#cthumb'), cv = $('#cdots'); if (!im || !cv) return;
+  cv.width = im.clientWidth; cv.height = im.clientHeight; const g = cv.getContext('2d');
+  g.strokeStyle = '#dc2626'; g.lineWidth = 2; g.beginPath(); g.arc(x*cv.width, y*cv.height, 7, 0, 7); g.stroke();
+}
+async function ctxLabel(id){ const l = $('#clab').value; await labelCells([id], l, 'context'); toast(`labelled ${id} as ${l}`); closeCtx(); }
 loadTaxonomy().then(loadList);
 </script>
 </body>

@@ -8,6 +8,10 @@ Workflow per cluster:
   3. purity check: a uniform random batch of member cells; click the ones that do NOT match.
      Wilson 95% CI decides accept / sample more / split.
 Every action is appended to an audit log (who, when, what).
+
+Slide by slide (when ``review-slides`` has been run): pick a slide, see its cluster composition against the cohort,
+its candidates and its share of the label-next queue, then record a slide-level impression. Any cell can be opened
+in its whole-slide context (read live from the WSI, so the app must run on the cluster).
 """
 
 
@@ -34,6 +38,8 @@ CREATE TABLE IF NOT EXISTS cell_label (cell_id TEXT, label TEXT, context TEXT, r
 CREATE TABLE IF NOT EXISTS flag (cluster TEXT, kind TEXT, target TEXT, note TEXT, reviewer TEXT, ts REAL);
 CREATE TABLE IF NOT EXISTS audit (ts REAL, reviewer TEXT, action TEXT, payload TEXT);
 CREATE TABLE IF NOT EXISTS custom_class (id TEXT PRIMARY KEY, note TEXT, reviewer TEXT, ts REAL);
+CREATE TABLE IF NOT EXISTS slide_review (slide_uid TEXT, status TEXT, impression TEXT, note TEXT, reviewer TEXT,
+    ts REAL);
 """
 
 
@@ -89,11 +95,13 @@ def cell_labels(store: Store, answered: bool = False) -> dict:
 
 
 def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: float = 0.80,
-               reject_upper: float = 0.60, batch_n: int = 30, active: dict | None = None):
+               reject_upper: float = 0.60, batch_n: int = 30, active: dict | None = None,
+               crops_dir: str | None = None, manifest_path: str | None = None):
     from fastapi import Body, FastAPI, HTTPException, Request
     from fastapi.responses import FileResponse, JSONResponse, Response
 
     from cytocluster.review.active import load_queue
+    from cytocluster.review.slides import SlideReader
     from cytocluster.store.crops import CropReader
 
     b = Path(bundle_dir)
@@ -101,8 +109,6 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
     exemplars = pd.read_parquet(b / "exemplars.parquet")
     pool = pd.read_parquet(b / "purity_pool.parquet")
     crop_index = pd.read_parquet(b / "crop_index.parquet")
-    rel = ~crop_index.shard_dir.map(os.path.isabs)
-    crop_index.loc[rel, "shard_dir"] = [str(b / d) for d in crop_index.shard_dir[rel]]   # portable packages
     rare = pd.read_parquet(b / "rare.parquet") if (b / "rare.parquet").exists() else pd.DataFrame()
     neighbours = {lvl: pd.read_parquet(b / f"neighbours_{lvl}.parquet") for lvl in ("l1", "l2")
                   if (b / f"neighbours_{lvl}.parquet").exists()}
@@ -110,6 +116,7 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
     reader = CropReader(crop_index)
     store = Store(db_path)
     queue = load_queue(b, active)
+    slides = SlideReader(b, crops_dir, manifest_path) if (b / "slides.parquet").exists() else None
     app = FastAPI(title="CytoCluster review", docs_url=None, redoc_url=None)
 
     def reviewer(req: Request) -> str:
@@ -255,11 +262,11 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
         return {"cells": cells, "total": int(len(df)), "hidden": hidden}
 
     @app.get("/api/al/next")
-    def al_next(n: int = 0, exclude: str = ""):
+    def al_next(n: int = 0, exclude: str = "", slide: str = ""):
         if queue is None:
             raise HTTPException(404, "no active-learning pool in this bundle (rerun review-build)")
         labs, tri = cell_labels(store, answered=True), triage()
-        b = queue.next(labs, n or None, [e for e in exclude.split(",") if e], **tri)
+        b = queue.next(labs, n or None, [e for e in exclude.split(",") if e], slide=slide or None, **tri)
         return {"cells": [_clean(d) for d in b.to_dict("records")], "status": queue.status(labs, cv=False, **tri)}
 
     @app.get("/api/al/status")
@@ -270,15 +277,117 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
 
     @app.get("/img/{cell_id}.jpg")
     def img(cell_id: str, kind: str = "jpg"):
-        if cell_id not in reader.index.index:
-            raise HTTPException(404, cell_id)
-        r = reader.index.loc[cell_id]
+        if cell_id in reader.index.index:
+            r = reader.index.loc[cell_id]
+        else:   # cells outside the bundle (slide galleries) come from the full crop store
+            r = slides.crop_row(cell_id) if slides is not None else None
+            if r is None:
+                raise HTTPException(404, cell_id)
         key = kind.replace(".", "_")
         if f"off_{key}" not in r or pd.isna(r[f"off_{key}"]):
             raise HTTPException(404, kind)
         data = reader._read(os.path.join(r.shard_dir, r.shard), r[f"off_{key}"], r[f"len_{key}"])
         return Response(data, media_type="image/png" if kind.endswith("png") else "image/jpeg",
                         headers={"Cache-Control": "max-age=86400"})
+
+    def need_slides():
+        if slides is None:
+            raise HTTPException(404, "no slide tables in this bundle (run review-slides)")
+        return slides
+
+    def need_uid(uid: str):
+        if uid not in need_slides().slides.index:
+            raise HTTPException(404, uid)
+        return uid
+
+    def slide_reviews() -> pd.DataFrame:
+        df = store.df("slide_review")
+        return df.sort_values("ts").groupby("slide_uid").tail(1).set_index("slide_uid") if len(df) else df
+
+    @app.get("/api/slides")
+    def list_slides():
+        s = need_slides().slides.copy()
+        rv = slide_reviews()
+        s["status"] = s.slide_uid.map(rv.status).fillna("") if len(rv) else ""
+        s["impression"] = s.slide_uid.map(rv.impression).fillna("") if len(rv) else ""
+        lab = store.df("cell_label")
+        done = lab.cell_id.astype(str).str.rsplit("_", n=1).str[0].value_counts() if len(lab) else pd.Series(dtype=int)
+        s["cell_labels"] = s.slide_uid.map(done).fillna(0).astype(int)
+        return {"slides": [_clean(d) for d in s.to_dict("records")]}
+
+    @app.get("/api/slide/{uid}")
+    def get_slide(uid: str):
+        sr = need_slides()
+        need_uid(uid)
+        comp = sr.comp[sr.comp.slide_uid == uid].sort_values("n", ascending=False)
+        lab = latest_cluster_labels(store)
+        if len(lab):
+            last = lab.set_index("cluster")
+            comp = comp.assign(label=comp.l2.map(last.label), status=comp.l2.map(last.status))
+        names = clusters.set_index("cluster")
+        if "name" in names:
+            comp = comp.assign(name=comp.l2.map(names.name))
+        cand = rare[rare.cell_id.astype(str).str.startswith(uid + "_")] if len(rare) else rare
+        rv = store.query("SELECT * FROM slide_review WHERE slide_uid=? ORDER BY ts", (uid,))
+        pool = int((queue.slide_of() == uid).sum()) if queue is not None else 0
+        return {"slide": _clean(sr.slides.loc[uid].to_dict()), "composition": [_clean(d) for d in comp.to_dict("records")],
+                "candidates": [_clean(d) for d in cand.to_dict("records")], "reviews": rv, "al_pool": pool}
+
+    @app.get("/api/slide/{uid}/cells")
+    def slide_cells(uid: str, l2: str = "", n: int = 48, seed: int = 0):
+        d = need_slides().cells(need_uid(uid))
+        d = d[d.l2.astype(str) == l2] if l2 else d
+        d = d.sample(min(n, len(d)), random_state=seed) if len(d) else d
+        return {"cells": [_clean(r) for r in d.to_dict("records")], "total": int(len(d))}
+
+    @app.get("/api/slide/{uid}/points")
+    def slide_points(uid: str, l2: str = "", what: str = ""):
+        sr = need_slides()
+        d = sr.cells(need_uid(uid))
+        if what == "candidates":
+            ids = set(rare.cell_id[rare.cell_id.astype(str).str.startswith(uid + "_")]) if len(rare) else set()
+            mask = d.cell_id.isin(ids)
+        elif l2:
+            mask = d.l2.astype(str) == l2
+        else:
+            mask = pd.Series(True, index=d.index)
+        return {"points": sr.points(uid, mask.to_numpy())}
+
+    @app.get("/api/slide/{uid}/thumb.jpg")
+    def slide_thumb(uid: str):
+        p = need_slides().thumb(uid)
+        if p is None:
+            raise HTTPException(404, uid)
+        return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
+
+    @app.post("/api/slide/{uid}/review")
+    def review_slide(uid: str, req: Request, payload: dict = Body(...)):
+        need_uid(uid)
+        row = (uid, payload.get("status", "reviewed"), payload.get("impression", ""), payload.get("note", ""))
+        store.exec("INSERT INTO slide_review VALUES (?,?,?,?,?,?)", (*row, reviewer(req), time.time()),
+                   audit=(reviewer(req), "slide_review", {"slide_uid": uid, **payload}))
+        return {"ok": True}
+
+    @app.get("/api/cell/{cell_id}/info")
+    def cell_info(cell_id: str):
+        c = need_slides().cell(cell_id)
+        if c is None:
+            raise HTTPException(404, cell_id)
+        lab = store.query("SELECT label, reviewer, ts FROM cell_label WHERE cell_id=? ORDER BY ts", (cell_id,))
+        return {**c, "labels": lab}
+
+    @app.get("/api/cell/{cell_id}/context.jpg")
+    def cell_context(cell_id: str, fov: float = 150, px: int = 512):
+        fov, px = min(max(fov, 20.0), 2000.0), min(max(px, 128), 1024)
+        try:
+            data = need_slides().context(cell_id, fov, px)
+        except HTTPException:
+            raise
+        except Exception as e:  # noqa: BLE001 - unreadable slide region
+            raise HTTPException(500, f"could not read slide: {e}") from e
+        if data is None:
+            raise HTTPException(404, cell_id)
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
 
     @app.get("/api/export")
     def export():
@@ -295,7 +404,8 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
         cells_acc = int(clusters[clusters.cluster.isin(lab[lab.status == "accepted"].cluster)].query("level=='l2'")["size"].sum()) if len(lab) else 0
         return {"clusters": tot, "accepted": acc, "cells_in_accepted_l2": cells_acc,
                 "purity_votes": len(store.query("SELECT 1 FROM purity_vote")),
-                "cell_labels": len(store.query("SELECT 1 FROM cell_label"))}
+                "cell_labels": len(store.query("SELECT 1 FROM cell_label")),
+                "slides_reviewed": int(len(slide_reviews())), "slides": int(len(slides.slides)) if slides else 0}
 
     app.state.store = store
     return app

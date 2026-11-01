@@ -1,207 +1,198 @@
-# CytoCluster review guide
+# CytoCluster review guide (Discovery cluster)
 
-CytoCluster groups about 70 million cervical-cytology cells from 189 slides into look-alike clusters. You review
-**clusters** instead of single cells: one decision about a cluster labels every cell in it. This guide covers
-installing the app on your computer, what to do in it, and how to send your work back.
+This guide is for reviewers with a Dartmouth NetID and access to the Discovery cluster and the `VaickusL-nb`
+share. The review app runs **on the cluster** and you view it in your own browser through an SSH tunnel. Cells,
+slides and your decisions never leave the cluster.
 
-You need about 10 GB of free disk space, Python 3.10 or newer, and internet access the first time only. Plan
-on 2–4 hours for a full pass. You can stop and resume whenever you like, because everything saves automatically.
+The cohort has 189 slides and 70 million detected cells. The cells are grouped automatically into **13 broad
+(L1)** and **122 fine (L2)** clusters of similar-looking cells. You review **slide by slide**: for each slide you
+see which cell types (clusters) it contains, its most unusual and atypical cells, and you label clusters and cells.
+Labels on a cluster apply to all its cells across the cohort, which is where the time saving comes from.
+
+**Time:** about 10 minutes of setup once, then 5–15 minutes per slide. Stop and resume whenever you like.
 
 ---
 
 ## 1. Privacy (read first)
 
-- The package contains small images of individual cells cut from patient slides. Slides are identified only by
-  random codes such as `S0198dde4`; there are no names, record numbers or dates. It is still patient-derived
-  research data.
-- Keep it on a password-protected, encrypted computer. Share and return it only through Dartmouth-approved
-  storage (Dartmouth OneDrive/SharePoint), never personal email or public file-sharing sites.
-- The app runs only on your computer at `127.0.0.1`. Nothing is uploaded. The only internet use is the one-time
-  download of standard, public Python packages.
-- When the review is finished and your results are returned, delete the folder.
+- The slides are patient material. Slide IDs in the app are anonymous codes (e.g. `S0198dde4`); do not try to map
+  them to accession numbers.
+- Do **not** take screenshots, download images or copy cell IDs into email, chat or documents outside the cluster.
+  Use the **note** boxes in the app for comments.
+- Use the app only on a Dartmouth-managed or otherwise secured computer, and close the tunnel when you are done.
 
 ---
 
-## 2. Install (one time, about 10 minutes)
+## 2. One-time setup
 
-### 2a. Get Python 3.10 or newer
+You need a terminal: **Terminal** on macOS, **PowerShell** on Windows 10/11 (both include `ssh`).
 
-- **Mac:** download and install Python 3.12 from <https://www.python.org/downloads/>. The `python3` that comes
-  with macOS is often 3.9, which is too old; the app will tell you if so.
-- **Windows:** install Python 3.12 from <https://www.python.org/downloads/>. On the first installer screen, tick
-  **"Add python.exe to PATH"**.
-- **Linux:** use your package manager, for example `sudo apt install python3 python3-venv`.
-
-### 2b. Unzip the package
-
-Unzip `cytocluster-review.zip` somewhere with about 10 GB free, for example your Desktop. The folder contains:
-
-| Item | What it is |
-|---|---|
-| `start-mac.command` / `start-windows.bat` / `start.py` | Starts the app |
-| `bundle/` | Clusters and cell images (about 6 GB) |
-| `cytocluster-*.whl` | The app itself |
-| `taxonomy.yaml`, `settings.json` | Label list and settings |
-| `REVIEW_GUIDE.md` | This guide |
-
-### 2c. Start the app
-
-- **Mac:** double-click `start-mac.command`. If macOS says it is from an unidentified developer, right-click it,
-  choose **Open**, then **Open** again.
-- **Windows:** double-click `start-windows.bat`.
-- **Any system, from a terminal:** open a terminal in the folder and run `python3 start.py` (on Windows,
-  `py -3 start.py`).
-
-The first start creates a private Python environment inside the folder (`.venv/`) and installs the app. That
-takes a few minutes. Later starts take about 30 seconds. Your browser then opens **http://127.0.0.1:8765**
-automatically; if it doesn't, open that address yourself. If another port is shown in the window, use that one.
-
-**Leave the terminal window open while you work.** To stop, close the window or press **Ctrl+C** in it.
+1. Off campus, connect to the Dartmouth VPN first.
+2. Check you can log in (replace `<netid>` with yours, e.g. `f00abcd`):
+   ```bash
+   ssh <netid>@discovery8.dartmouth.edu
+   ```
+3. Check you can see the project folder:
+   ```bash
+   ls /dartfs/rc/nosnapshots/V/VaickusL-nb/EDIT_Interns_2026/users/Matthew_Flowerhill/cytocluster/slurm/review.sh
+   ```
+   If this says *Permission denied* or *No such file*, ask Matthew to add you to the share's group.
+4. (Optional) To avoid typing your password several times per session, set up an SSH key:
+   on your computer run `ssh-keygen` (press Enter at every prompt), then `ssh-copy-id <netid>@discovery8.dartmouth.edu`.
+   On Windows, instead of `ssh-copy-id` run
+   `type $env:USERPROFILE\.ssh\id_ed25519.pub | ssh <netid>@discovery8.dartmouth.edu "mkdir -p ~/.ssh; cat >> ~/.ssh/authorized_keys"`.
 
 ---
 
-## 3. Review
+## 3. Start a review session
 
-Type your **initials** in the *Reviewer* box at the top left first. Every action is recorded with them.
+### 3a. Start the server (terminal window 1)
 
-The tabs are **L1** (13 broad clusters), **L2** (122 finer sub-clusters), **Candidates** (rare and atypical
-cells) and **Label next** (single cells the model learns most from). Work through them in this order.
+```bash
+ssh <netid>@discovery8.dartmouth.edu
+cd /dartfs/rc/nosnapshots/V/VaickusL-nb/EDIT_Interns_2026/users/Matthew_Flowerhill/cytocluster
+bash slurm/review.sh 4          # 4 = hours the server stays up (max 24)
+```
 
-### Step 1: L1 tab, triage the 13 broad clusters (about 20 minutes)
+This submits a small job (4 CPUs, no GPU) and waits for it to start, usually under a minute, then about 1–2
+minutes while it loads. It finishes by printing something like:
 
-Click a cluster on the left. You'll see:
+```
+Review server ready (job 1234567 on q04, decisions saved to .../review/reviewers/f00abcd.sqlite).
+On your laptop, in a NEW terminal window, run and leave open:
 
-- **Typical:** cells representative of the cluster.
-- **Boundary:** cells closest to other clusters.
-- **Outliers:** the most unusual cells.
-- Size, number of slides and median morphometrics. Flags: **1-slide** means one slide dominates the cluster, and
-  **unstable** means the cluster changed between re-runs.
+  ssh -N -L 8765:localhost:27318 -J f00abcd@discovery8.dartmouth.edu f00abcd@q04
 
-Then choose one action:
+then open http://localhost:8765 in your browser.
+When you are finished:  scancel 1234567
+```
+
+Your decisions are saved continuously to your own file (`reviewers/<netid>.sqlite`). Running `review.sh` again
+another day continues where you stopped.
+
+### 3b. Open the tunnel (terminal window 2, on your computer)
+
+Copy the `ssh -N -L ...` line exactly as printed and run it **on your own computer** (not on the cluster). It may
+ask for your password once or twice, then shows nothing: that is correct. Leave this window open.
+
+### 3c. Open the app
+
+Go to **http://localhost:8765** in Chrome, Edge, Firefox or Safari. Type your **initials** in the *Reviewer* box
+at the top left. Every decision is recorded with them.
+
+---
+
+## 4. Review slide by slide (main workflow)
+
+Open the **Slides** tab. The left column lists the slides; sort it by **atypia** (slides with the most
+high-atypia cells first, the default), **rare**, **size**, **to do** (not yet reviewed) or **id**. Click a slide.
+
+For each slide:
+
+The label bar at the top of the slide page applies to whatever cells you have selected on that page: click
+cells to select them (blue outline; click again to unselect), choose a class in the menu and click **Label
+selected cells**, or click **Artifact** for junk.
+
+1. **Overview.** The slide thumbnail shows where cells are. Red dots mark the candidate (rare or atypical)
+   cells; **show all cells** switches to a sample of all cells, and clicking a cluster row shows that cluster's
+   cells in blue.
+2. **Composition table.** One row per cluster present on the slide: its label (or the automatic name with a
+   *?*), how many cells, the share of the slide and **×** = enrichment, how much more common it is here than in
+   the cohort (**red** = at least 2×). Red rows are the first place to look.
+3. **Click a cluster row** to see 48 random cells from that cluster *on this slide* (**another sample** for
+   more). Select the cells that are one cell type and label them. To label the whole cluster (every slide),
+   click **open cluster** (section 5).
+4. **Candidates on this slide.** The slide's most unusual and highest-atypia cells, with the reason each was
+   picked. Select and label them the same way.
+5. **Label next from this slide** (optional). Batches of cells from this slide that the model learns most from;
+   there you also have **Select all**, **Agree with model** and **Unsure**. Label as many or as few as you like.
+6. **Slide impression.** Choose NILM, ASC-US, LSIL, ASC-H, HSIL, SCC, AGC, Unsatisfactory or Unsure, add a note
+   if useful, then click **Mark reviewed → next slide**.
+
+**See a cell in its slide.** **Double-click any cell image** anywhere in the app. This opens the cell at
+150 µm and 600 µm field of view straight from the whole-slide image (the cell is ringed; scale bars shown), and its
+position on the slide thumbnail. From there you can label the cell, open its slide or open its cluster. Press
+**Esc** to close.
+
+---
+
+## 5. Cluster tabs (labels that cover the whole cohort)
+
+Labelling a cluster labels every cell in it, across all slides, so this is the fastest way to cover the data. Do it
+whenever a cluster is clearly one cell type, for example after seeing it on several slides.
+
+### L1 tab (13 broad clusters) and L2 tab (122 fine clusters)
+
+Click a cluster. You'll see **Typical** cells, **Boundary** cells (closest to other clusters), **Outliers**, its
+size, number of slides and median measurements. Flags: **1-slide** (one slide dominates the cluster) and
+**unstable** (the cluster changed between re-runs). Then choose:
 
 | Button | Use when |
 |---|---|
-| **Propose label** (pick a class in the menu first) | Most cells are one cell type |
-| **Mixed → split** | Clearly several cell types; label its L2 sub-clusters instead |
-| **Debris/artifact** | Debris, RBCs, bubbles, cracks, blur, empty glass. These cells are then hidden from *Label next* |
+| **Propose label** (pick a class first) | Most cells are one cell type |
+| **Mixed → split** | Several cell types; label its L2 sub-clusters instead |
+| **Debris/artifact** | Debris, RBCs, bubbles, blur, empty glass. Also hides these cells from *Label next* |
 | **Skip** | Can't decide |
 
-If a needed class is missing, type it into **new class…** and click **add**. The **note** box is for free-text
-comments.
+If a class is missing, type it into **new class…** and click **add**.
 
-### Step 2: Purity check, which turns a proposal into an accepted label (about 1 minute per cluster)
+### Purity check (turns a proposal into an accepted label, about 1 minute)
 
-After **Propose label**, click **Load random batch**. This shows 30 random cells from the cluster.
+After **Propose label**, click **Load random batch** (30 random cells from the cluster). Click every cell that
+**does not** match the label (it turns red), then **Submit batch**. The app reports **accept** (final; needs about
+29 of 30 to agree), **split** (too mixed) or **more** (load another batch). Because the cells are random, this is
+an honest estimate of the cluster's purity.
 
-1. Click every cell that **does not** match the label. It turns red.
-2. Click **Submit batch**.
+An accepted L1 label covers its L2 children unless you label a child differently. **Nearest clusters** jumps to
+similar clusters.
 
-The app computes a 95% confidence interval for the share of cells that match:
+### Other tabs
 
-- **accept**: the label is final (this needs about 29 of 30 to agree).
-- **split**: the cluster is too mixed.
-- **more**: load another batch.
-
-The ~30 cells are random, so this is an honest estimate of how pure the cluster is.
-
-### Step 3: L2 tab, the 122 finer clusters (about 1–2 hours)
-
-Repeat steps 1–2 for the L2 clusters. Prioritise the L2 children of clusters you marked **Mixed** and anything
-diagnostically interesting. An accepted L1 label already covers its L2 children unless you label a child
-differently. **Nearest clusters** lets you jump to similar clusters and flag likely merges.
-
-### Step 4: Candidates tab, rare and atypical cells (about 20–30 minutes)
-
-These are the most unusual cells in the cohort, de-duplicated and spread across phenotypes, plus each slide's top cells by an atypia (LSIL/HSIL) score. Click cells to
-select them, pick a class and click **Apply to selected**.
-
-**Artifact** marks the selected cells as artifacts and also hides other candidates that look like them. Tick
-*show hidden look-alikes* to see those again.
-
-### Step 5: Label next tab, single cells chosen by active learning (as long as you like)
-
-The app picks batches of 24 cells whose labels teach its classifier the most. Under each cell it shows why it was
-picked, the model's guess, its area, N:C ratio and cluster.
-
-- Select cells (blue outline), pick a class and click **Apply to selected**. **Select all** helps when a batch is
-  uniform.
-- **Agree with model** labels the selected cells (or all of them) with the model's guess.
-- **Artifact** marks junk. **Unsure** removes a cell without teaching the model.
-- **Skip batch** loads the next batch.
-
-The first 40 labels show typical cells. After that, the left panel shows the model's cross-validated accuracy,
-which rises as you label. Doing steps 1–3 first matters: before triage, these batches are mostly RBCs and debris.
+- **Candidates:** the rare/atypical candidate cells of the whole cohort (same actions as on a slide).
+- **Label next:** active-learning batches across all slides. The first 40 labels show typical cells; afterwards
+  the left panel shows the model's cross-validated accuracy, which rises as you label.
 
 ### Tips
 
-- Images are 48 µm across. Hover over an image to see the cell ID, which is useful in notes.
-- If you are unsure, use **Skip** or **Unsure** rather than guessing. Notes are very welcome.
-- The top-left progress line shows accepted clusters and how many cells they cover.
+- Cell images are 48 µm across; hover to see the cell ID (for notes inside the app only).
+- Prefer **Skip**/**Unsure** over guessing. Notes are very welcome.
+- The progress line at the top left shows accepted clusters, cells covered and slides reviewed.
 
 ---
 
-## 4. Send your work back
+## 6. Finish a session
 
-1. Stop the app by closing the terminal window or pressing Ctrl+C.
-2. In the package folder, find **`review.sqlite`**. It is small and contains all your labels, votes and notes.
-3. Rename it to include your initials, for example `review_LV.sqlite`, and return it through the same approved
-   channel.
-
-You can keep going afterwards: restart the app and it continues from where you stopped. If you send it again,
-the newer file simply adds to the earlier one.
+1. In window 2 press **Ctrl+C** to close the tunnel.
+2. In window 1 (on the cluster) run the `scancel <job>` command that was printed. (The job also stops by itself
+   when its hours run out; nothing is lost either way, as decisions are saved as you go.)
+3. Tell Matthew you have finished so he can merge your decisions. Nothing needs to be sent: your file is already
+   in the project folder.
 
 ---
 
-## 5. Troubleshooting
+## 7. Troubleshooting
 
 | Problem | Fix |
 |---|---|
-| "Python 3.10 or newer is needed" | Install Python 3.12 from python.org (step 2a) and start again |
-| Mac: "cannot be opened" | Right-click `start-mac.command` → **Open**, or run `python3 start.py` in Terminal |
-| Windows: window flashes and closes, or `py` is not recognised | Reinstall Python with **Add python.exe to PATH** ticked |
-| "installation failed" | Check the internet connection and start again. A half-finished install is repaired automatically |
-| Browser shows "can't connect" | Wait about 30 s after the window says *running*, then reload. Use the port printed in the window |
-| Images are blank | The `bundle/` folder is incomplete; unzip the package again |
-| Want to start over | Delete `review.sqlite`. This erases your labels |
+| `review.sh` says *job ended* | Read the log it names (`~/cc_review_logs/review_<job>.out`) and send Matthew the last lines |
+| It waits a long time for a node | The cluster is busy; leave it running, or try fewer hours (`bash slurm/review.sh 2`) |
+| Tunnel: *Permission denied* on the node | The job has ended (check `squeue -u $USER` on the cluster); start again with `review.sh` |
+| Tunnel: *Address already in use* | Something on your computer uses port 8765. Change the first `8765` in the ssh line to e.g. `8790` and open http://localhost:8790 |
+| Browser: *can't connect* | The tunnel window must stay open; check it shows no error, then reload |
+| Context view (double-click) is slow | The first view of a slide opens the whole-slide file (a few seconds); later views are fast |
+| Other reviewers' labels are not shown | Each reviewer works in their own file, so reviews stay independent; Matthew merges them afterwards |
 
 ---
 
-## For the sender: building and collecting packages
+## For Matthew: building, merging, other runs
 
-You only need this section if you are producing the package (Discovery HPC, project folder `cytocluster/`).
-
-1. **Build the app wheel** on a laptop with the repository checked out, then copy it to the project folder:
-   ```bash
-   cd ~/code/cytocluster && uv build --wheel -o dist     # or: python -m pip wheel --no-deps -w dist .
-   scp dist/cytocluster-*.whl f008p2k@discovery8:/dartfs/rc/nosnapshots/V/VaickusL-nb/EDIT_Interns_2026/users/Matthew_Flowerhill/cytocluster/dist/
-   ```
-2. **Write the package** as a job (16 CPUs; it copies the 200k crops the app can show, about 6 GB):
-   ```bash
-   cd /dartfs/rc/nosnapshots/V/VaickusL-nb/EDIT_Interns_2026/users/Matthew_Flowerhill/cytocluster
-   sbatch --account=free --cpus-per-task=16 --mem=32G --time=4:00:00 --job-name=cc_pack \
-     -o logs/cc_pack_%j.out slurm/step.sbatch review-pack \
-     -o run.tag=full -o embed.encoder=uni2h -o embed.fov_um=48 -o embed.name=uni2h_fov48 \
-     --wheel dist/cytocluster-0.1.0-py3-none-any.whl
-   ```
-   The output is `outputs/full/review/portable/`. Pass `--out <dir>` to write a fresh package elsewhere; the
-   target must be empty.
-3. **Zip and share.** With the share mounted on a Mac:
-   ```bash
-   ditto -c -k --keepParent /Volumes/VaickusL-nb/EDIT_Interns_2026/users/Matthew_Flowerhill/cytocluster/outputs/full/review/portable ~/Desktop/cytocluster-review.zip
-   ```
-   Upload the zip to Dartmouth OneDrive and share it only with approved reviewers. Each reviewer should get a
-   fresh copy, without a `review.sqlite`.
-4. **Merge returned reviews** into the project database. This is safe to repeat; rows already present are skipped.
-   Then spread the labels to all cells:
-   ```bash
-   mkdir -p reviews   # copy review_<initials>.sqlite files here
-   sbatch --account=free --cpus-per-task=2 --mem=8G --time=0:30:00 -o logs/cc_merge_%j.out \
-     slurm/step.sbatch review-merge reviews/review_LV.sqlite -o run.tag=full -o embed.encoder=uni2h \
-     -o embed.fov_um=48 -o embed.name=uni2h_fov48
-   sbatch --account=free --cpus-per-task=16 --mem=128G --time=4:00:00 -o logs/cc_prop_%j.out \
-     slurm/step.sbatch propagate -o run.tag=full -o embed.encoder=uni2h -o embed.fov_um=48 -o embed.name=uni2h_fov48
-   ```
-
-**Reviewing on Discovery instead of a package:** submit `review-serve` with the same `-o` options, run
-`squeue -u $USER` to find the node, then from a laptop run
-`ssh -N -L 8765:localhost:8765 -J <netid>@discovery8 <netid>@<node>` and open http://127.0.0.1:8765.
+- Build (once per run, after clustering): `bash slurm/submit_pipeline.sh slides` or
+  `sbatch --account=free --cpus-per-task=8 --mem=128G --time=3:00:00 slurm/step.sbatch review-slides <run -o overrides>`.
+  This writes the slide tables and thumbnails into `outputs/<tag>/review/bundle/`.
+- Merge reviewers into the main DB (repeat safely any time), in a job, not on the submit node:
+  ```bash
+  srun --account=free -c2 --mem=8G -t 30 bash -c 'source slurm/common.sh; \
+    cytocluster review-merge outputs/full/review/reviewers/*.sqlite <run -o overrides>'
+  ```
+- Review a different run: `RUN_ARGS="-o run.tag=<tag> ..." bash slurm/review.sh 4`. Use a custom file with
+  `REVIEW_DB=/path/file.sqlite`.

@@ -39,7 +39,7 @@ tail -n 40 logs/setup_env_*.out    # expect "faiss + torch coexist ok", "HF user
 | 8b | `submit_pipeline.sh post -o run.tag=v1 -o embed.encoder=<best>` | CPU+1 GPU | Same as 8 without re-embedding (re-cluster after changing `batch`/`cluster` settings). `recluster` also skips batch; `relabel` also skips rare (rare depends only on L1; set `RARE_JOB=<id>` to wait for a running rare job); `review` runs only name -> review-build; `atypia` runs only the atypia probe -> review-build. Add `-o run.variant=<v>` to keep a variant's cluster/rare/naming/atypia/review outputs (and `review.sqlite`) under `outputs/<tag>/variants/<v>/`; `-o embed.name=cytofm+uni2h_fov48` clusters the L2-normalised concatenation of two embedding folders |
 | 8c | `cytocluster evaluate -o run.tag=v1 [-o run.variant=<v>]` | CPU (srun, 16 GB) | Proxy-label AMI/purity, abnormal-cell concentration, slide leakage and atypia enrichment -> `cluster/eval.json` + `eval_labels.csv`. `--cluster-dir outputs/<tag>/_v0/cluster` evaluates an older run the same way |
 | 8d | `cytocluster al-sim -o run.tag=v1 [--oracle proxy,l1,l2] [--pool 30000] [--budgets 24,48,96,192,384]` | CPU (16 cores, 64 GB, ~1-2 h) | Simulates the *Label next* queue (random / cluster_margin / typiclust_margin / hybrid) against proxy or cluster labels with slide-grouped folds -> `review/al_sim/<oracle>{,_summary}.csv` (balanced accuracy, macro-F1, classes and rare classes found per label budget). The l1/l2 oracles come from the same embedding, so treat them as a coverage check only |
-| 8e | `cytocluster review-pack -o run.tag=v1 --wheel dist/cytocluster-0.1.0-py3-none-any.whl` | CPU (16 cores, 32 GB, ~30-60 min) | Portable review package (`review/portable/`, ~6 GB) for reviewers without cluster access; `review-merge <review.sqlite...>` folds their results back. See `docs/REVIEW_GUIDE.md` |
+| 8e | `submit_pipeline.sh slides -o run.tag=v1 -o ...` (`cytocluster review-slides`) | CPU (8 cores, 96 GB, ~30-60 min full cohort) | Slide-by-slide tables + thumbnails in the bundle (`slides.parquet`, `slide_comp.parquet`, `slides/<uid>.{parquet,jpg}`). Runs automatically after every `review-build`. Several reviewers: each serves with `-o review.db=$HOME/cc_review_<initials>.sqlite`; `cytocluster review-merge <files>` combines them. See `docs/REVIEW_GUIDE.md` |
 | 9 | `cytocluster review-serve -o run.tag=v1` | interactive node | Pathologist review (see below) |
 | 10 | `cytocluster propagate -o run.tag=v1` | CPU | Labels for all cells, plus suspected label errors |
 
@@ -112,14 +112,18 @@ L1 AMI 0.32 / L2 0.21, so the pilot's higher L2 AMI largely reflected slide iden
 evidence; the pathologist review is the real test. CONCH names again failed validation (AUROC 0.50) and are hidden.
 
 ## 3. Review app over an SSH tunnel
+Reviewers (anyone with Discovery access to the share) follow [REVIEW_GUIDE.md](REVIEW_GUIDE.md). In short, on the submit node:
 ```bash
-srun --cpus-per-task=4 --mem=32G --time=8:00:00 --pty bash   # interactive job (not the submit node)
-source slurm/common.sh && hostname && cytocluster review-serve -o run.tag=v1
-# on the laptop (jump through the submit node to the compute node that runs your job):
-ssh -N -L 8765:localhost:8765 -J <netid>@discovery8.dartmouth.edu <netid>@<that-hostname>
+cd $ROOT/cytocluster && bash slurm/review.sh 4      # submits review-serve (4 CPUs, 48G, 4 h) and waits for the node
+# it prints the tunnel to run on the laptop, e.g.
+ssh -N -L 8765:localhost:<port> -J <netid>@discovery8.dartmouth.edu <netid>@<node>
 open http://localhost:8765
 ```
-The app binds to 127.0.0.1 on the compute node only, so the tunnel must end *on* that node (`-J`). This works while you have a job running there. Enter reviewer initials in the top-left box. Decisions are stored in `outputs/<tag>/review/review.sqlite`. Export them from `/api/export`.
+The app binds to 127.0.0.1 on the compute node only, so the tunnel must end *on* that node (`-J`); each user gets
+their own port, so several reviewers can share a node. Each reviewer writes `outputs/<tag>/review/reviewers/<netid>.sqlite`
+(`REVIEW_DB=` overrides; `RUN_ARGS=` selects another run, default the full UNI2-h run). Merge them into the
+project DB with `cytocluster review-merge outputs/<tag>/review/reviewers/*.sqlite <run overrides>` (in a job; safe to repeat).
+The Slides tab needs `review-slides` (row 8e) and reads cell context straight from the WSIs, so nothing leaves the cluster.
 
 ## 4. Smoke test (1 slide, ~30 min on one GPU)
 ```bash

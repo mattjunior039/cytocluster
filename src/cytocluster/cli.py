@@ -776,46 +776,42 @@ def review_serve(config: str = ConfigOpt, overrides: list[str] = OverOpt):
     cfg, _ = _setup("review-serve", config, overrides)
     r = cfg.review
     a = create_app(str(outputs_dir(cfg, "review", "bundle")), review_db(cfg), _taxonomy_path(cfg), r.purity_accept_lower,
-                   r.purity_reject_upper, int(r.purity_sample), dict(cfg.get("active", None) or {}))
+                   r.purity_reject_upper, int(r.purity_sample), dict(cfg.get("active", None) or {}),
+                   str(outputs_dir(cfg, "crops")), str(outputs_dir(cfg, "manifest") / "manifest.parquet"))
     typer.echo(f"open http://{r.host}:{r.port}")
     uvicorn.run(a, host=r.host, port=int(r.port), log_level="warning")
 
 
-@app.command("review-pack")
-def review_pack(config: str = ConfigOpt, overrides: list[str] = OverOpt,
-                out: str = typer.Option(None, help="default: <outputs>/review/portable"),
-                wheel: str = typer.Option(None, help="cytocluster wheel to ship (python -m pip wheel --no-deps .)"),
-                workers: int = typer.Option(16, help="parallel shard readers")):
-    """Write a self-contained review package (bundle + the crops it shows + launcher) that runs on any computer."""
-    from omegaconf import OmegaConf
+@app.command("review-slides")
+def review_slides(config: str = ConfigOpt, overrides: list[str] = OverOpt,
+                  workers: int = typer.Option(8, help="slides processed in parallel"),
+                  thumb_px: int = typer.Option(1600, help="thumbnail long side (px)")):
+    """Per-slide tables + thumbnails for slide-by-slide review (adds to the existing review bundle)."""
+    from cytocluster.review.slides import build_slides
 
-    from cytocluster.review.pack import pack_bundle
-
-    cfg, _ = _setup("review-pack", config, overrides)
-    r = cfg.review
-    dst = Path(out) if out else outputs_dir(cfg, "review") / "portable"
-    settings = {"accept_lower": float(r.purity_accept_lower), "reject_upper": float(r.purity_reject_upper),
-                "batch_n": int(r.purity_sample), "active": OmegaConf.to_container(cfg.active) if "active" in cfg else {},
-                "run": str(cfg.run.tag)}
-    info = pack_bundle(outputs_dir(cfg, "review", "bundle"), dst, _taxonomy_path(cfg), settings, wheel, workers)
-    typer.echo(f"{dst}: {info['cells']} cells, {info['shards']} shards, {info['bytes'] / 1e9:.2f} GB")
-
-
-@app.command("review-open")
-def review_open(package: str = typer.Argument(..., help="folder written by review-pack"),
-                db: str = typer.Option(None, help="default: <package>/review.sqlite"),
-                port: int = typer.Option(8765)):
-    """Serve the review app from a portable package (localhost only)."""
-    from cytocluster.review.pack import serve_package
-
-    serve_package(package, db, port=port)
+    cfg, _ = _setup("review-slides", config, overrides)
+    cl = pd.read_parquet(outputs_dir(cfg, "cluster") / "cells.parquet", columns=["cell_id", "slide_uid", "l1", "l2"])
+    for stage, f, col in (("rare", "rare.parquet", "rare_score"), ("atypia", "atypia.parquet", "atypia_score")):
+        p = outputs_dir(cfg, stage) / f
+        if not p.exists():
+            continue
+        x = pd.read_parquet(p, columns=["cell_id", col])
+        if len(x) == len(cl) and (x.cell_id.values == cl.cell_id.values).all():
+            cl[col] = x[col].to_numpy()
+        else:
+            cl = cl.merge(x, on="cell_id", how="left")
+        del x
+    out = build_slides(cl, _manifest(cfg), outputs_dir(cfg, "crops"), outputs_dir(cfg, "review", "bundle"),
+                       thumb_px, workers)
+    typer.echo(f"{len(out)} slides -> {outputs_dir(cfg, 'review', 'bundle')}")
 
 
 @app.command("review-merge")
 def review_merge(src: list[str] = typer.Argument(..., help="reviewers' review.sqlite files"),
                  config: str = ConfigOpt, overrides: list[str] = OverOpt):
-    """Append reviewers' labels/votes (from portable packages) to the project review DB; safe to repeat."""
-    from cytocluster.review.pack import merge_db
+    """Append other reviewers' databases (each from their own review-serve job) to the project review DB;
+    safe to repeat."""
+    from cytocluster.review.merge import merge_db
 
     cfg, _ = _setup("review-merge", config, overrides)
     for s in src:
