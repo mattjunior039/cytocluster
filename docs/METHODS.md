@@ -1,0 +1,123 @@
+# Methods, results and future work
+
+## Data
+- **Slides:** 189 conventional Pap smears from Honduras screening, scanned at Dartmouth on 2 Aperio AT2 units
+  (138/51) at 40×. There are 3 scan profiles; scanner × profile gives 5 `scan_batch` values.
+- **Slide status:** 16 known positive; the other 173 are undiagnosed, recorded as `unknown`, not negative. The list
+  is in `secure/slide_status.csv`.
+- **Existing labels**, used for evaluation and the atypia probe only:
+  - 3-tier QuPath polygons: 15 slides, 2,007 cells, benign / atypical / dysplasia;
+  - curated YOLO crops ("Honduras"): 10 slides, 684 cells, NILM / LSIL / HSIL; weak labels.
+
+  Both sets are slide-confounded.
+- **Working crosswalk:** benign → NILM, dysplasia → HSIL-leaning SIL, atypical → unresolved (ASC or LSIL).
+- **Public sets:** SIPaKMeD, Herlev and RIVA, used for the encoder benchmark and offered to the atypia probe.
+
+## Pipeline
+| Step | Method | Key settings |
+|---|---|---|
+| QC | Tissue mask on a thumbnail; blur and foreground filters per 256 µm tile | `qc.*` |
+| Detect | Ensemble of the internal YOLOv8-seg (squamous) and Cellpose-SAM; NMS de-duplication | `detect.backend=ensemble` |
+| Crops | Cell-centred 96 µm crops at 0.286 µm/px, never rescaled to the bbox; 192 µm context for groups | `crops.*` |
+| Morph | Area, N:C ratio, shape, stain and focus features | — |
+| Embed | UNI2-h, frozen; CLS + mean-patch tokens (3072-d); 48 µm centre crop | `embed.encoder=uni2h fov_um=48` |
+| Batch | PCA 128, then a correction chosen automatically: Harmony on `scan_batch` | `batch.method=auto` |
+| Compartments | Small objects (< 60 µm²: RBCs, leukocytes, bare nuclei) clustered separately (`S`) from cell-sized objects (`E`) | `cluster.compartments` |
+| Cluster | Slide-balanced 1M subsample → kNN graph (k=30) → Leiden L1. L2 within each L1 at the finest resolution with bootstrap ARI ≥ 0.75, else flagged `unstable`. Other cells assigned by kNN vote | `cluster.*` |
+| Rare | kNN distance, LOF, isolation forest and morphometric outliers within L1; top 0.2% | `rare.*` |
+| Atypia | Linear probe on embeddings (3-tier cells, plus public data where it improves LOSO), behind a cell-vs-background gate. C chosen by leave-one-slide-out within-slide AUROC | `atypia.*` |
+| Naming | CONCH zero-shot names, shown only if they separate abnormal from benign proxy cells (AUROC ≥ 0.7) | `naming.*` |
+| Review | Exemplars (typical / boundary / outlier). Purity check: accept when the Wilson 95% lower bound ≥ 0.80 on random batches (29/30). Candidate list. Active-learning queue: TypiClust cold start (40 labels), then Cluster-Margin / likely-rare / k-center. Slide view with live WSI context | `review.*`, `active.*` |
+| Propagate | Logistic regression on embeddings: reviewed cells (weight 5) plus 200 samples per accepted cluster. Cells outside labelled clusters are labelled at p ≥ 0.6; cells where the model disagrees at p ≥ 0.9 are flagged | `propagate.*` |
+
+## Results (full cohort; no pathologist validation yet)
+- **Scale:**
+  - 70.1M objects: 34% `E`, 66% `S`;
+  - 13 L1 / 122 L2 clusters;
+  - 140k rare candidates.
+- **Wall time on `free`:**
+  - detect ~1.5 days, crops ~1.5 days, embed ~3 days (~530 GPU-h);
+  - batch 4.8 h, cluster 1.2 h, atypia 1.9 h;
+  - propagation ~8 min.
+- **Detector** (vs partial ground truth):
+
+  | | Recall | Precision |
+  |---|---|---|
+  | Ensemble | 0.35 | ≥ 0.12 (GT is partial) |
+  | YOLO | 0.25 | 0.51 |
+  | Cellpose | 0.21 | — |
+
+- **Encoder** (pilot, 10 slides): frozen UNI2-h beat the alternatives on clustering.
+
+  | Benchmark | UNI2-h | CytoFM | Phikon-v2 | Virchow2 | CONCH | DINOv2 |
+  |---|---|---|---|---|---|---|
+  | Composite score | 0.489 | 0.479 | 0.471 | 0.466 | 0.459 | 0.450 |
+
+  | Pilot clustering | UNI2-h | CytoFM |
+  |---|---|---|
+  | L2 AMI | 0.32 | 0.14 |
+  | Purity | 0.84 | 0.70 |
+  | Max atypia enrichment | 25.6× | 14.6× |
+
+  Concatenating UNI2-h with CytoFM was worse than UNI2-h alone.
+- **Slide effects:**
+  - L2 clusters dominated by one slide: 0.8% (pilot without correction: 59%);
+  - normalised top-slide fraction 0.09 (pilot 0.55);
+  - Harmony lowered the same-slide kNN fraction from 0.57 to 0.50 (chance 0.30) with label kNN accuracy unchanged.
+- **Proxy agreement** (1,663 labelled cells):
+  - L1 AMI 0.21, purity 0.73; L2 AMI 0.15, purity 0.76.
+  - Slide identity alone gives AMI 0.32 with these labels, so proxy AMI is weak evidence.
+- **Atypia:**
+  - probe LOSO within-slide AUROC 0.864 (HSIL 0.843; 0.849 without public data); gate AUROC 0.917;
+  - 4 L2 clusters ≥ 5× enriched hold 51% of top-atypia cells in 5.8% of all cells (max 12.9×);
+  - 38% of abnormal proxy cells fall in abnormal-enriched clusters.
+- **CONCH zero-shot naming:** AUROC 0.50, so the names are hidden.
+- **Active-learning simulation** (`al-sim`, slide-grouped folds, balanced accuracy, hybrid vs random):
+
+  | Labels | 24 | 96 | 384 |
+  |---|---|---|---|
+  | L1 oracle | 0.49 vs 0.39 | 0.60 vs 0.54 | 0.69 vs 0.67 |
+  | L2 oracle | 0.14 vs 0.10 | 0.26 vs 0.20 | 0.39 vs 0.36 |
+
+  All 13 L1 classes were found by 96 labels. The proxy-label ceiling is 0.45. The gain is largest at small
+  budgets and for rare classes.
+
+## Key decisions
+- **Frozen UNI2-h, no fine-tuning.**
+  - It won the benchmark, including over the cytology-specific CytoFM.
+  - Its licence (CC-BY-NC-ND) rules out distributing adapted weights.
+  - There are no labels yet to show that adaptation helps.
+  - DINO+iBOT continued pretraining of CytoFM is implemented (`ssl`) but has not been run.
+- **Fixed physical field of view.** Size is a diagnostic cue, so crops are never rescaled.
+- **48 µm field of view.** It is best for single cells; groups get a 192 µm crop, which is not yet embedded.
+- **Batch correction by scan batch, not by slide.** Correcting by slide would remove real between-slide biology.
+  The correction is chosen automatically by leakage reduction while preserving label kNN accuracy.
+- **Separate compartments.** Small objects are two-thirds of detections and would otherwise absorb epithelial
+  phenotypes.
+- **Slide-balanced subsample.** Dense or bloody slides should not define the clusters.
+- **Stability-selected L2.** Clusters a reviewer sees should be reproducible; continua are flagged `unstable`.
+- **Statistical purity gate** for cluster labels. Labels apply to about 500k cells on average, so acceptance needs
+  an unbiased random-sample estimate.
+- **Review on the cluster only.** Data never leaves DartFS, and the app reads WSI context live.
+
+## Limitations
+- None of the clusters or labels has been validated by a pathologist yet.
+- Large L2 clusters may be mixed, and Bethesda mapping is untested.
+- Detector recall is modest, and recall on abnormal cells specifically is unmeasured.
+- Conventional smears produce many debris, blood and obscured-material clusters; triage them first.
+- Proxy labels are few and slide-confounded.
+- Single site and single preparation type.
+
+## Future work (priority order)
+1. **Pathologist pilot** (`CYTOPATHOLOGIST.md`): debris triage, cluster purity, slide impressions, open questions.
+2. **Held-out evaluation:** about 300 uniformly random cells labelled blind and never trained on, for unbiased
+   accuracy of propagated labels. This needs a small export or app mode, which is not built yet.
+3. **Measure the efficiency:** pathologist-minutes per cell covered, from the `audit` table timestamps, versus
+   cell-by-cell labelling.
+4. **Projection head** (supervised contrastive on reviewed labels) on the existing embeddings, then re-cluster.
+   This takes hours, not a re-embed.
+5. **Continued SSL** (`submit_pipeline.sh ssl`), only if labels show that the encoder is the bottleneck.
+6. **Groups and sheets:** embed the 192 µm crops and cluster them separately.
+7. **Generalisation:** liquid-based (ThinPrep/SurePath) slides and a second site; detector recall on abnormal cells.
+8. **Outputs:** export propagated labels as a training set for classifiers and foundation models. A paper would
+   most likely be an annotation-efficiency workflow paper, and needs items 1–3 first.

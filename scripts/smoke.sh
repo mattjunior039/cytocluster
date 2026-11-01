@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end smoke run on one slide (run inside a GPU job; see docs/HPC.md §4).
+# End-to-end smoke run on one slide (run inside a GPU job; see docs/HPC.md).
 set -euo pipefail
 source "$(cd "$(dirname "$0")/.." && pwd)/slurm/common.sh"
 T=(-o run.tag=smoke -o slides.limit=1)

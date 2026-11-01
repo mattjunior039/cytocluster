@@ -46,7 +46,7 @@ print("faiss + torch coexist ok")
 PY
 cytocluster info
 
-# Pre-download gated foundation-model weights into $HF_HOME (token file: see docs/HPC.md §0)
+# Pre-download gated foundation-model weights into $HF_HOME (token file: see docs/HPC.md)
 python - <<'PY'
 from huggingface_hub import snapshot_download, whoami
 try:

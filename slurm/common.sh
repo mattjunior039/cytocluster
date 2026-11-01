@@ -6,12 +6,12 @@ export PROJECT="${PROJECT:-$ROOT/cytocluster}"
 export CYTOCLUSTER_ROOT="$ROOT"
 export CYTOCLUSTER_ENV="${CYTOCLUSTER_ENV:-$ROOT/envs/cytocluster}"
 # Keep model caches on DartFS (home quota is small). The HF *token* stays in your private home directory,
-# never in the group-readable project folder (see docs/HPC.md §0).
+# never in the group-readable project folder (see docs/HPC.md, Setup).
 export HF_HOME="${HF_HOME:-$PROJECT/models/hf_cache}"
 export HF_TOKEN_PATH="${HF_TOKEN_PATH:-$HOME/.cache/huggingface/token}"
 # A HF token file must contain only the token (one "hf_..." line); anything else is sent as an invalid credential.
 if [[ -s "$HF_TOKEN_PATH" ]] && ! grep -qxE 'hf_[A-Za-z0-9]+' "$HF_TOKEN_PATH"; then
-  echo "WARNING: $HF_TOKEN_PATH is not a bare hf_ token; gated model downloads will fail (docs/HPC.md §0)" >&2
+  echo "WARNING: $HF_TOKEN_PATH is not a bare hf_ token; gated model downloads will fail (docs/HPC.md, Setup)" >&2
 fi
 export TORCH_HOME="${TORCH_HOME:-$PROJECT/models/torch_cache}"
 # Keep every tool cache/config inside the project folder: jobs must not write to $HOME or other shared dirs.
