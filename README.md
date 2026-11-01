@@ -18,7 +18,7 @@ slides → QC → detect (YOLO+Cellpose) → 96 µm crops → morphometrics
 | [docs/METHODS.md](docs/METHODS.md) | Method, results, decisions, limitations, future work |
 | [docs/HPC.md](docs/HPC.md) | Running and re-running the pipeline on Discovery |
 | [docs/REVIEW_GUIDE.md](docs/REVIEW_GUIDE.md) | Using the review app |
-| [docs/CYTOPATHOLOGIST.md](docs/CYTOPATHOLOGIST.md) | What we need from a cytopathologist, and open questions |
+| [docs/CYTOPATHOLOGIST.md](docs/CYTOPATHOLOGIST.md) | How a cytopathologist can help, and open questions |
 
 ## Layout
 | Path | Contents |
