@@ -9,20 +9,21 @@ log.
 |---|---|---|---|
 | 1 | **Pilot session:** debris triage of the 13 L1 clusters and the obvious junk among the L2 clusters; review 2–3 slides; purity-check ~5 clusters; answer the questions below | 1 h | Removes non-diagnostic material from the queues; first purity and timing numbers |
 | 2 | **Cluster review:** propose and purity-check the 122 L2 clusters, starting with atypia-enriched clusters; split mixed ones | 3–6 h | Cluster purity (the main efficiency claim); labels for millions of cells |
-| 3 | **Candidates:** confirm or reject the top atypia and rare-cell candidates, especially on the 16 known-positive slides | 1–2 h | Rare-cell yield; validates the atypia probe |
-| 4 | **Slide impressions** (Bethesda) for the known-positive slides plus ~20 undiagnosed slides | 1–2 h | Slide-level ground truth; checks whether the undiagnosed slides are NILM |
-| 5 | **Label next:** ~200–400 cells from the active-learning queue | 1–2 h | Classifier training labels; real (not simulated) active-learning curve |
-| 6 | **Held-out set:** ~300 uniformly random cells labelled blind, never used for training. The export is still to be built | 1 h | Unbiased accuracy of propagated labels |
-| 7 | **Second reviewer** repeats task 2 on ~20 clusters, plus task 6 | 1–2 h | Inter-rater agreement |
+| 3 | **Candidates:** confirm or reject the top atypia and rare-cell candidates | 1–2 h | Rare-cell yield; validates the atypia probe |
+| 4 | **Verify existing labels:** spot-check ~50 cells from the 3-tier annotations and Honduras crops (Q2–Q3) | 0.5 h | Decides whether the atypia probe and encoder benchmark can be trusted |
+| 5 | **Slide impressions** (Bethesda) for ~30 slides, including the 15 with 3-tier annotations | 1–2 h | First slide-level ground truth (none exists) |
+| 6 | **Label next:** ~200–400 cells from the active-learning queue | 1–2 h | Classifier training labels; real (not simulated) active-learning curve |
+| 7 | **Held-out set:** ~300 uniformly random cells labelled blind, never used for training. The export is still to be built | 1 h | Unbiased accuracy of propagated labels |
+| 8 | **Second reviewer** repeats task 2 on ~20 clusters, plus task 7 | 1–2 h | Inter-rater agreement |
 
 ## Open questions
-1. **Undiagnosed slides.** 16 slides are known positive. Are the other 173 screening-negative, and do final
-   Bethesda diagnoses exist for any of them?
-2. **Existing 3-tier annotations** (benign / atypical / dysplasia, QuPath, 15 slides). Is "atypical" ASC-US, ASC-H
-   or LSIL? Is "dysplasia" LSIL, HSIL or both? Who annotated them? We currently map atypical → ASC-US/LSIL and
-   dysplasia → ASC-H/HSIL.
-3. **Honduras crops** (NILM / LSIL / HSIL). We infer these were YOLO detections sorted into classes by a person.
-   Is that right?
+1. **Slide diagnoses.** No slide-level diagnoses are available for any of the 189 slides. Do final Bethesda
+   diagnoses exist (screening records), and can we get them?
+2. **Existing 3-tier annotations** (benign / atypical / dysplasia, QuPath, 15 slides; origin unknown). Who
+   annotated them, and to what standard? Is "atypical" ASC-US, ASC-H or LSIL? Is "dysplasia" LSIL, HSIL or both?
+   We currently map atypical → ASC-US/LSIL and dysplasia → ASC-H/HSIL.
+3. **Honduras crops** (NILM / LSIL / HSIL; origin unknown). We infer these were YOLO detections sorted into classes
+   by a person. Is that right, and were they reviewed by a cytologist?
 4. **Taxonomy.** The current classes are:
    - squamous: superficial, intermediate, parabasal, metaplastic, benign-unspecified;
    - glandular: endocervical, endometrial;
@@ -41,4 +42,4 @@ log.
 9. **Order of work.** L1 families first, then L2, or straight to L2?
 10. **Non-diagnostic material.** Conventional smears give many blood, inflammation and debris clusters. Which of
     these is worth keeping as a separate class rather than "debris/artifact"?
-11. **Time.** How many sessions are realistic? This decides how far tasks 2–7 can go.
+11. **Time.** How many sessions are realistic? This decides how far tasks 2–8 can go.

@@ -3,13 +3,15 @@
 ## Data
 - **Slides:** 189 conventional Pap smears from Honduras screening, scanned at Dartmouth on 2 Aperio AT2 units
   (138/51) at 40×. There are 3 scan profiles; scanner × profile gives 5 `scan_batch` values.
-- **Slide status:** 16 known positive; the other 173 are undiagnosed, recorded as `unknown`, not negative. The list
-  is in `secure/slide_status.csv`.
-- **Existing labels**, used for evaluation and the atypia probe only:
-  - 3-tier QuPath polygons: 15 slides, 2,007 cells, benign / atypical / dysplasia;
-  - curated YOLO crops ("Honduras"): 10 slides, 684 cells, NILM / LSIL / HSIL; weak labels.
+- **Slide diagnoses:** none available; every slide is `unknown`. `paths.slide_status` accepts a
+  `slide_name,status` CSV if confirmed diagnoses are obtained (adds `positive_enrichment` to cluster cards).
+- **Existing labels** (unverified: annotator, criteria and provenance unknown), used only for the encoder
+  benchmark, the atypia probe and proxy evaluation:
+  - 3-tier QuPath polygons (`Pipeline_New/data/external_links/geojson_annots`): 15 slides, 2,007 cells,
+    benign / atypical / dysplasia;
+  - curated YOLO crops ("Honduras", `Pipeline_New/clean_data_pngs`): 10 slides, 684 cells, NILM / LSIL / HSIL.
 
-  Both sets are slide-confounded.
+  Both sets are slide-confounded. Clustering, rare-cell scoring, review and propagation do not use them.
 - **Working crosswalk:** benign → NILM, dysplasia → HSIL-leaning SIL, atypical → unresolved (ASC or LSIL).
 - **Public sets:** SIPaKMeD, Herlev and RIVA, used for the encoder benchmark and offered to the atypia probe.
 
@@ -67,7 +69,7 @@
 - **Proxy agreement** (1,663 labelled cells):
   - L1 AMI 0.21, purity 0.73; L2 AMI 0.15, purity 0.76.
   - Slide identity alone gives AMI 0.32 with these labels, so proxy AMI is weak evidence.
-- **Atypia:**
+- **Atypia** (provisional: trained and scored on the unverified labels above):
   - probe LOSO within-slide AUROC 0.864 (HSIL 0.843; 0.849 without public data); gate AUROC 0.917;
   - 4 L2 clusters ≥ 5× enriched hold 51% of top-atypia cells in 5.8% of all cells (max 12.9×);
   - 38% of abnormal proxy cells fall in abnormal-enriched clusters.
@@ -105,11 +107,13 @@
 - Large L2 clusters may be mixed, and Bethesda mapping is untested.
 - Detector recall is modest, and recall on abnormal cells specifically is unmeasured.
 - Conventional smears produce many debris, blood and obscured-material clusters; triage them first.
-- Proxy labels are few and slide-confounded.
+- Proxy labels are few, slide-confounded and of unverified origin; the atypia score and the encoder benchmark
+  inherit this. No slide-level diagnoses exist.
 - Single site and single preparation type.
 
 ## Future work (priority order)
-1. **Pathologist pilot** (`CYTOPATHOLOGIST.md`): debris triage, cluster purity, slide impressions, open questions.
+1. **Pathologist pilot** (`CYTOPATHOLOGIST.md`): debris triage, cluster purity, verification of the existing
+   labels, slide impressions, open questions. Retrain the atypia probe on verified labels.
 2. **Held-out evaluation:** about 300 uniformly random cells labelled blind and never trained on, for unbiased
    accuracy of propagated labels. This needs a small export or app mode, which is not built yet.
 3. **Measure the efficiency:** pathologist-minutes per cell covered, from the `audit` table timestamps, versus

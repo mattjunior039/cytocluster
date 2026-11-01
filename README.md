@@ -28,7 +28,7 @@ slides → QC → detect (YOLO+Cellpose) → 96 µm crops → morphometrics
 | `src/cytocluster/` | `io` `qc` `detect` `store` `morph` `encoders` `embed` `eval` `ssl` `batch` `cluster` `rare` `naming` `review` `propagate`; CLI in `cli.py` |
 | `slurm/` | `submit_pipeline.sh` (dependency chains), `step.sbatch`, `review.sh`, `ssl.sbatch` |
 | `outputs/<tag>/` | All results (cluster only, not in git). The `full` run symlinks 10 slides' per-slide outputs from `pilot`, so keep `pilot` |
-| `secure/` | Slide-name ↔ pseudonym key and slide status (never leaves DartFS) |
+| `secure/` | Slide-name ↔ pseudonym key (never leaves DartFS) |
 
 ## Privacy
 - Slides, crops and outputs stay on DartFS; outputs use pseudonymous `slide_uid`s.
