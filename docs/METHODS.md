@@ -42,7 +42,7 @@
 | Atypia | Linear probe on embeddings (3-tier cells, plus public data where it improves LOSO), behind a cell-vs-background gate. C chosen by leave-one-slide-out within-slide AUROC | `atypia.*` |
 | Naming | CONCH zero-shot names, shown only if they separate abnormal from benign proxy cells (AUROC ≥ 0.7) | `naming.*` |
 | Review | Exemplars (typical / boundary / outlier). Purity check: accept when the Wilson 95% lower bound ≥ 0.80 on random batches (29/30). Candidate list. Active-learning queue: TypiClust cold start (40 labels), then Cluster-Margin / likely-rare / k-center. Slide view with a pan/zoom WSI viewer (Deep Zoom tiles, detection outlines); optional "cell only" crops masked by the detection polygon (dilated 1 µm) | `review.*`, `active.*` |
-| Map | UMAP (k=30, min_dist 0.1, on L2-normalised batch-corrected embeddings) for ~350k cells: all bundle cells, 150k random, ≥ 300 per L2; held-out cells excluded. Display only; clustering does not use it | `review.map.*` |
+| Map | UMAP (k=30, min_dist 0.1, on L2-normalised batch-corrected embeddings) for ~350k cells: all bundle cells, 150k random, ≥ 300 per L2; held-out cells excluded. A second, 3-D UMAP of the same cells backs the 2D/3D toggle (`review-map --only-3d` adds it to an existing map). Display only; clustering does not use it | `review.map.*` |
 | Propagate | Logistic regression on embeddings: reviewed cells (weight 5) plus 200 samples per accepted cluster. Cells outside labelled clusters are labelled at p ≥ 0.6; cells where the model disagrees at p ≥ 0.9 are flagged | `propagate.*` |
 
 ## Results (full cohort; no pathologist validation yet)

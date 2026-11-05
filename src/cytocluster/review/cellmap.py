@@ -1,12 +1,13 @@
-"""2-D map of the clustering for the review app's Map tab.
+"""2-D (and 3-D) map of the clustering for the review app's Map tab.
 
 A UMAP of the batch-corrected embeddings (the space the clusters were found in) for every cell in the review bundle
 that a reviewer may see with its cluster (exemplars, purity pools, candidates, label-next pool), plus a slide-balanced
 random sample so the map also shows the cohort's real density, plus a floor of cells per L2 cluster so small clusters
 are visible. Held-out cells are never placed on the map (it shows their cluster).
 
-Writes ``map.parquet`` (one row per point: cell_id, slide_uid, l1, l2, x, y, src, scores, position, crop-index
-columns so the app can serve crops of cells outside the bundle) and ``map.json`` into the review bundle.
+Writes ``map.parquet`` (one row per point: cell_id, slide_uid, l1, l2, x, y, optional x3/y3/z3 of a separate 3-D UMAP
+of the same cells, src, scores, position, crop-index columns so the app can serve crops of cells outside the bundle)
+and ``map.json`` into the review bundle. ``add_3d`` adds the 3-D layout to an existing map without redoing the 2-D one.
 """
 
 from __future__ import annotations
@@ -55,19 +56,34 @@ def select_cells(cells: pd.DataFrame, bundle_ids, held_ids, n_random: int, min_p
     return pos, src[pos]
 
 
-def embed_2d(X: np.ndarray, n_neighbors: int = 30, min_dist: float = 0.1, seed: int | None = None,
-             n_jobs: int = -1) -> np.ndarray:
-    """UMAP to 2-D, centred and scaled so the longer side spans [-1, 1]. ``seed=None`` keeps it parallel."""
+def embed(X: np.ndarray, dim: int = 2, n_neighbors: int = 30, min_dist: float = 0.1, seed: int | None = None,
+          n_jobs: int = -1) -> np.ndarray:
+    """UMAP to ``dim`` dimensions, centred and scaled so the longest side spans [-1, 1]. ``seed=None`` keeps it
+    parallel."""
     import umap
 
     if len(X) <= n_neighbors + 1:   # too few points for a neighbour graph (tests / tiny bundles)
-        Y = np.zeros((len(X), 2), np.float32)
-        Y[:, 0] = np.linspace(-1, 1, len(X)) if len(X) > 1 else 0
+        Y = np.zeros((len(X), dim), np.float32)
+        if len(X) > 1:
+            t = np.linspace(-1, 1, len(X))
+            Y[:, 0] = t
+            if dim > 2:
+                Y[:, 2] = np.sin(np.pi * t) * 0.5
         return Y
-    Y = umap.UMAP(n_neighbors=n_neighbors, min_dist=min_dist, metric="euclidean", init="spectral", low_memory=True,
-                  random_state=seed, n_jobs=n_jobs, verbose=True).fit_transform(X)
+    Y = umap.UMAP(n_components=dim, n_neighbors=n_neighbors, min_dist=min_dist, metric="euclidean", init="spectral",
+                  low_memory=True, random_state=seed, n_jobs=n_jobs, verbose=True).fit_transform(X)
     Y = Y - (Y.max(0) + Y.min(0)) / 2
     return (Y / max(1e-9, float(np.abs(Y).max()))).astype(np.float32)
+
+
+def embed_2d(X: np.ndarray, n_neighbors: int = 30, min_dist: float = 0.1, seed: int | None = None,
+             n_jobs: int = -1) -> np.ndarray:
+    return embed(X, 2, n_neighbors, min_dist, seed, n_jobs)
+
+
+def _set_3d(m: pd.DataFrame, X: np.ndarray, opts: dict, n_jobs: int) -> None:
+    Y3 = embed(X, 3, int(opts.get("n_neighbors", 30)), float(opts.get("min_dist", 0.1)), opts.get("seed", None), n_jobs)
+    m["x3"], m["y3"], m["z3"] = Y3[:, 0], Y3[:, 1], Y3[:, 2]
 
 
 def take_rows(Z: np.ndarray, pos: np.ndarray, block: int = 1 << 19) -> np.ndarray:
@@ -111,6 +127,9 @@ def build_map(cells: pd.DataFrame, Z: np.ndarray, bundle_dir: str | Path, crops_
     for c in ("slide_uid", "l1", "l2"):
         m[c] = m[c].astype(str)
     m["x"], m["y"] = Y[:, 0], Y[:, 1]
+    if opts.get("three_d", True):
+        _set_3d(m, X, opts, n_jobs)
+        log.info("map: 3-D UMAP done (%.0fs)", time.time() - t0)
     m["src"] = pd.Categorical.from_codes(src, ["bundle", "random", "floor"])
     extra = []
     for uid, g in m.groupby("slide_uid", sort=True):
@@ -136,8 +155,32 @@ def build_map(cells: pd.DataFrame, Z: np.ndarray, bundle_dir: str | Path, crops_
             m[c] = m[c].astype(np.float32)
     atomic_write_parquet(m, b / "map.parquet")
     (b / "map.json").write_text(json.dumps({"n": len(m), "method": "umap", **{k: opts.get(k) for k in
-                                ("n_random", "min_per_l2", "n_neighbors", "min_dist")},
+                                ("n_random", "min_per_l2", "n_neighbors", "min_dist")}, "three_d": "x3" in m,
                                 "sources": m.src.value_counts().to_dict(), "seconds": round(time.time() - t0)},
                                 indent=1))
     log.info("map -> %s (%d points, %.0fs)", b / "map.parquet", len(m), time.time() - t0)
+    return m
+
+
+def add_3d(cells: pd.DataFrame, Z: np.ndarray, bundle_dir: str | Path, opts: dict, n_jobs: int = -1) -> pd.DataFrame:
+    """Add a 3-D UMAP (x3, y3, z3) of the existing map's cells to ``map.parquet``; the 2-D layout is kept."""
+    b, t0 = Path(bundle_dir), time.time()
+    m = pd.read_parquet(b / "map.parquet")
+    where = pd.Series(np.arange(len(cells)), index=cells.cell_id.astype(str).to_numpy())
+    pos = where.reindex(m.cell_id.astype(str)).to_numpy()
+    if np.isnan(pos).any():
+        raise ValueError(f"{int(np.isnan(pos).sum())} map cells are not in the clustering; rebuild with review-map")
+    pos = pos.astype(np.int64)
+    order = np.argsort(pos)
+    X = np.empty((len(pos), Z.shape[1]), np.float32)
+    X[order] = take_rows(Z, pos[order])
+    X /= np.linalg.norm(X, axis=1, keepdims=True) + 1e-8
+    log.info("map 3-D: %d embeddings loaded (%.0fs)", len(X), time.time() - t0)
+    _set_3d(m, X, opts, n_jobs)
+    atomic_write_parquet(m, b / "map.parquet")
+    jp = b / "map.json"
+    meta = json.loads(jp.read_text()) if jp.exists() else {"n": len(m), "method": "umap"}
+    meta.update(three_d=True, seconds_3d=round(time.time() - t0))
+    jp.write_text(json.dumps(meta, indent=1))
+    log.info("map 3-D -> %s (%.0fs)", b / "map.parquet", time.time() - t0)
     return m

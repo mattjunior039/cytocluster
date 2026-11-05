@@ -195,6 +195,7 @@ review:
     min_per_l2: 300           # every L2 cluster gets at least this many points
     n_neighbors: 30
     min_dist: 0.1
+    three_d: true             # also a 3-D UMAP of the same cells (2D/3D toggle); review-map --only-3d adds it later
     seed: null                # null = parallel UMAP (not bit-reproducible); an int makes it deterministic but slow
   mask_dilate_um: 1.0         # "cell only" crops: the detection polygon grown by this much so the membrane stays in
 

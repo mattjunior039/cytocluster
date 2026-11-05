@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 from PIL import Image, ImageDraw
 
-from cytocluster.review.cellmap import embed_2d, select_cells, take_rows
+from cytocluster.review.cellmap import embed, embed_2d, select_cells, take_rows
 from cytocluster.review.imaging import cell_only
 
 
@@ -35,6 +35,9 @@ def test_embed_2d_is_scaled_and_handles_tiny_inputs():
     Y = embed_2d(X, n_neighbors=10, min_dist=0.1, seed=0, n_jobs=1)
     assert Y.shape == (60, 2) and np.abs(Y).max() <= 1 + 1e-6
     assert embed_2d(X[:2], 10, 0.1, 0, 1).shape == (2, 2)
+    Y3 = embed(X, 3, n_neighbors=10, min_dist=0.1, seed=0, n_jobs=1)
+    assert Y3.shape == (60, 3) and np.isclose(np.abs(Y3).max(), 1) and Y3.std(0).min() > 0.05
+    assert embed(X[:3], 3, 10).shape == (3, 3)
 
 
 def _png(im, fmt):

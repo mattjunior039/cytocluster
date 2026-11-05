@@ -525,6 +525,8 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
             r3 = lambda c: [None if v != v else round(float(v), 4) for v in m[c]] if c in m else None  # noqa: E731
             body = {"n": len(m), "ids": m.cell_id.astype(str).tolist(), "x": [round(float(v), 5) for v in m.x],
                     "y": [round(float(v), 5) for v in m.y],
+                    **({k: [round(float(v), 4) for v in m[k]] for k in ("x3", "y3", "z3")}
+                       if {"x3", "y3", "z3"} <= set(m.columns) and m.x3.notna().all() else {}),
                     "slides": list(cat["slide_uid"].categories), "s": cat["slide_uid"].codes.tolist(),
                     "l1s": list(cat["l1"].categories), "l1": cat["l1"].codes.tolist(),
                     "l2s": list(cat["l2"].categories), "l2": cat["l2"].codes.tolist(),

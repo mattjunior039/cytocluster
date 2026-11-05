@@ -297,11 +297,17 @@ def _check_map_and_viewer(out, bundle, db, tax, uid, cid, run):
     held = set(pd.read_parquet(bundle / "heldout.parquet").cell_id)
     assert len(m) >= 20 and m.cell_id.is_unique and not held & set(m.cell_id)
     assert m[["x", "y"]].abs().max().max() <= 1 + 1e-6 and m.cx.notna().all()
+    assert {"x3", "y3", "z3"} <= set(m.columns) and m[["x3", "y3", "z3"]].abs().max().max() <= 1 + 1e-6
+    run("review-map", "--jobs", "1", "--only-3d")              # re-does the 3-D layout only; the 2-D one is kept
+    m3 = pd.read_parquet(bundle / "map.parquet")
+    assert m3.cell_id.equals(m.cell_id) and m3.x.equals(m.x) and m3.x3.notna().all()
+    assert json.loads((bundle / "map.json").read_text())["three_d"]
     c = TestClient(create_app(str(bundle), str(db), tax, crops_dir=str(out / "crops"),
                               manifest_path=str(out / "manifest" / "manifest.parquet"), detect_dir=str(out / "detect")))
     body = c.get("/api/map").json()
     assert body["n"] == len(m) and len(body["x"]) == len(m) and set(body["ids"]) == set(m.cell_id)
     assert len(body["l2"]) == len(m) and body["meta"]["n"] == len(m)
+    assert all(len(body[k]) == len(m) for k in ("x3", "y3", "z3"))
     assert set(c.get("/api/map/labels").json()) == {"cells", "clusters"}
     assert "slide_name" in body["smeta"] and all(len(v) == len(body["slides"]) for v in body["smeta"].values())
     from cytocluster.review.slides import SlideReader

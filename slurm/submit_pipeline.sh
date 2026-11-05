@@ -15,6 +15,7 @@
 #   atypia  : atypia probe(GPU) -> review-build (needs embed + cluster done; RARE_JOB as for relabel)
 #   slides  : review-slides -> review-map (slide-by-slide tables + thumbnails; every review-build above is followed by it)
 #   map     : review-map only (UMAP for the review app's Map tab; needs review-slides done)
+#   map3d   : review-map --only-3d (adds the 3-D layout to an existing map, keeping the 2-D one)
 #   all     : prep -> bench -> cluster  (SSL is submitted separately; it takes days)
 # Env: AFTER=<jobid[:jobid]> makes the phase's first job wait for those jobs; EMBED_CPUS/EMBED_MEM (8/48G) per
 #      embed task; BATCH_TIME (24:00:00); BATCH_MEM (default 64G) for
@@ -135,6 +136,7 @@ case "$PHASE" in
   atypia)  atypiaphase "${AFTER:-}" ;;
   slides)  s=$(sub "${AFTER:-}" --cpus-per-task=8 --mem=$RV_MEM --time=3:00:00 -- review-slides); mapjob "$s" ;;
   map)     mapjob "${AFTER:-}" ;;
+  map3d)   sub "${AFTER:-}" --cpus-per-task=24 --mem=96G --time=4:00:00 -- review-map --only-3d ;;
   all)     j=$(prep "${AFTER:-}"); j=$(bench "$j"); cluster "$j" ;;
   *) sed -n 2,20p "$0"; exit 1 ;;
 esac

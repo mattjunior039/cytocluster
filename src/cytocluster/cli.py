@@ -832,9 +832,11 @@ def review_slides(config: str = ConfigOpt, overrides: list[str] = OverOpt,
 
 @app.command("review-map")
 def review_map(config: str = ConfigOpt, overrides: list[str] = OverOpt,
-               jobs: int = typer.Option(-1, help="UMAP threads (-1 = all)")):
-    """UMAP of the clustering for the review app's Map tab (adds map.parquet to the existing review bundle)."""
-    from cytocluster.review.cellmap import build_map
+               jobs: int = typer.Option(-1, help="UMAP threads (-1 = all)"),
+               only_3d: bool = typer.Option(False, "--only-3d", help="add the 3-D layout to the existing map only")):
+    """UMAP of the clustering for the review app's Map tab (adds map.parquet to the existing review bundle);
+    2-D and 3-D layouts of the same cells."""
+    from cytocluster.review.cellmap import add_3d, build_map
 
     cfg, _ = _setup("review-map", config, overrides)
     cells, Z = _batch_outputs(cfg)
@@ -842,6 +844,10 @@ def review_map(config: str = ConfigOpt, overrides: list[str] = OverOpt,
     assert (cl.cell_id.values == cells.cell_id.values).all(), "cluster and batch outputs are not aligned"
     del cells
     opts = dict(cfg.review.get("map", None) or {})
+    if only_3d:
+        m = add_3d(cl, Z, outputs_dir(cfg, "review", "bundle"), opts, jobs)
+        typer.echo(f"map: 3-D layout for {len(m)} points -> {outputs_dir(cfg, 'review', 'bundle')}")
+        return
     m = build_map(cl, Z, outputs_dir(cfg, "review", "bundle"), outputs_dir(cfg, "crops"), opts, int(cfg.run.seed), jobs)
     typer.echo(f"map: {len(m)} points -> {outputs_dir(cfg, 'review', 'bundle')}")
 

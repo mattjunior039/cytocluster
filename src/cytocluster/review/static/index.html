@@ -113,6 +113,11 @@
   .mtools { position:absolute; right:14px; top:12px; display:flex; gap:6px; z-index:3; }
   .mtools button { background:rgba(255,255,255,.08); color:#e5e7eb; border-color:rgba(255,255,255,.14); }
   .mtools button:hover { background:rgba(255,255,255,.16); }
+  .mtools .seg { display:flex; }
+  .mtools .seg button { border-radius:0; margin-left:-1px; min-width:42px; font-weight:600; }
+  .mtools .seg button:first-child { border-radius:6px 0 0 6px; margin-left:0; } .mtools .seg button:last-child { border-radius:0 6px 6px 0; }
+  .mtools button.on { background:rgba(34,211,238,.22); border-color:rgba(34,211,238,.6); color:#fff; position:relative; }
+  #mapwrap.d3 { cursor:grab; } #mapwrap.d3.drag { cursor:grabbing; }
   .mhead { position:absolute; left:16px; top:12px; color:#e5e7eb; z-index:3; pointer-events:none; text-shadow:0 1px 3px #000; background:rgba(11,16,32,.72); padding:6px 10px; border-radius:8px; }
   .mhead h2 { font-size:17px; color:#fff; } .mhead .sub { color:#9ca3af; font-size:12px; }
   .mhint { position:absolute; left:16px; bottom:12px; color:#9ca3af; font-size:12px; z-index:3; pointer-events:none; background:rgba(11,16,32,.72); padding:4px 8px; border-radius:6px; }

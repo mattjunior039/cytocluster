@@ -61,6 +61,9 @@ bash slurm/review.sh 4        # hours (≤ 24); 4 CPU / 48 GB, no GPU; ready in 
 - **Hover** a dot for the cell, its mask, a 150 µm context view with the cell's outline drawn in cyan, and
   cluster and scan info; **click** pins the card (Esc unpins).
 - **Legend:** click to highlight, double-click to zoom; scroll/drag to zoom and pan the map.
+- **2D | 3D** (top right): the same cells in a separate 3-D UMAP. Drag to rotate, right- or shift-drag to pan,
+  scroll to zoom; **Spin** turns it slowly. Hover, colours, legend and the cell card work as in 2D. Both are
+  projections for browsing: distances are only roughly meaningful and the clusters come from the full embedding.
 - **Show on map** on cluster and slide pages highlights those cells.
 
 **Held-out tab** (blind evaluation)
