@@ -130,7 +130,7 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
 
     from cytocluster.review.active import load_queue
     from cytocluster.review.imaging import cell_only
-    from cytocluster.review.slides import SlideReader
+    from cytocluster.review.slides import META_COLS, SlideReader
     from cytocluster.store.crops import CropReader
 
     b = Path(bundle_dir)
@@ -502,6 +502,18 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
 
     map_cache: dict = {}
 
+    def map_slide_meta(uids: list[str]) -> dict:
+        """Manifest fields of the map's slides (scanner, stain profile, ...) as {field: [value per slide]}."""
+        man = slides.manifest if slides is not None else pd.DataFrame()
+        if not len(man) and manifest_path and Path(manifest_path).exists():
+            man = pd.read_parquet(manifest_path).set_index("slide_uid")
+        out = {}
+        for c in META_COLS:
+            if c in man:
+                v = man[c].reindex(uids)
+                out[c] = [None if (x is None or x != x or str(x) in ("", "None", "nan")) else str(x) for x in v]
+        return out
+
     @app.get("/api/map")
     def get_map():
         """Points of the Map tab as columns (gzip JSON, built once)."""
@@ -519,6 +531,7 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
                     "src": m.src.astype(str).tolist() if "src" in m else None,
                     "atypia": r3("atypia_score"), "rare": r3("rare_score"),
                     "area": [None if v != v else int(round(float(v))) for v in m.area_um2] if "area_um2" in m else None,
+                    "smeta": map_slide_meta(list(cat["slide_uid"].categories)),
                     "meta": json.loads((b / "map.json").read_text()) if (b / "map.json").exists() else {}}
             map_cache["gz"] = gzip.compress(json.dumps(body, separators=(",", ":")).encode(), 6)
         return Response(map_cache["gz"], media_type="application/json",

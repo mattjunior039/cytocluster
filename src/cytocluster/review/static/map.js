@@ -4,7 +4,12 @@ let MAP = null, MV = null, MAPLAB = { cells: {}, clusters: {} };
 const MAP_BG = [11, 16, 32];
 const SRC_NAME = { bundle: 'cell shown elsewhere in review', random: 'random cell (slide-balanced)', floor: 'extra cell of a small cluster' };
 const BY = { l1: 'Broad cluster (L1)', l2: 'Fine cluster (L2)', label: 'Review labels', atypia: 'Atypia score', rare: 'Outlier score',
-  area: 'Cell size', slide: 'Slide', src: 'Why the cell is on the map' };
+  area: 'Cell size', slide: 'Slide', scanner: 'Scanner', profile: 'Scan profile (stain)', batch: 'Scan batch (scanner + profile)',
+  date: 'Scan date', src: 'Why the cell is on the map' };
+const META = { scanner: 'scanner_id', profile: 'scan_profile', batch: 'scan_batch', date: 'scan_date' };   // slide manifest fields
+const metaOf = (k, s) => { const v = MAP.smeta && MAP.smeta[k]; return v ? v[s] : null; };
+const dateKey = d => String(d).replace(/^(\d+)\/(\d+)\/(\d+)$/, (_, m, dd, y) => `${y.padStart(4, '20')}${m.padStart(2, '0')}${dd.padStart(2, '0')}`);
+const hasBy = k => CONT[k] ? !!MAP.pct[k] : META[k] ? !!(MAP.smeta && MAP.smeta[META[k]] && MAP.smeta[META[k]].some(v => v != null)) : k !== 'src' || MAP.srcs.length > 0;
 const CONT = { atypia: 'atypia', rare: 'rare', area: 'area' };
 const BUCKETS = [['top 1%', 0.99], ['95–99th percentile', 0.95], ['80–95th percentile', 0.8], ['50–80th percentile', 0.5], ['bottom half', 0]];
 const GRAD = [[0, '#283a73'], [0.5, '#2f7fb5'], [0.8, '#45c4a0'], [0.95, '#f2d14b'], [0.99, '#ff7a3d'], [1, '#ff2e63']];
@@ -107,8 +112,18 @@ function mapColour(by) {
   } else if (by === 'slide') {
     const cnt = new Int32Array(M.slides.length), cc = M.slides.map((_, k) => hsl2rgb(k * 137.508, 0.62, 0.58 + 0.08 * ((k % 3) - 1)));
     for (let i = 0; i < n; i++) { const k = M.sc[i]; key[i] = k; cnt[k]++; set(i, cc[k], 0.75); }
-    M.slides.forEach((id, k) => legend.push({ k, id, name: id, color: toHex(cc[k]), n: cnt[k] }));
+    M.slides.forEach((id, k) => legend.push({ k, id, name: id, sub: metaOf('slide_name', k) || '', color: toHex(cc[k]), n: cnt[k] }));
     legend.sort((a, b) => b.n - a.n);
+  } else if (META[by]) {
+    const vals = M.smeta && M.smeta[META[by]]; if (!vals) return mapColour('l1');
+    const cats = [...new Set(vals.map(v => v ?? 'unknown'))].sort((a, b) => a === 'unknown' ? 1 : b === 'unknown' ? -1 :
+      by === 'date' ? dateKey(a).localeCompare(dateKey(b)) : String(a).localeCompare(String(b), undefined, { numeric: true }));
+    const ci = new Map(cats.map((c, k) => [c, k])), sk = vals.map(v => ci.get(v ?? 'unknown')), nk = cats.filter(c => c !== 'unknown').length;
+    const cc = cats.map((c, k) => c === 'unknown' ? [107, 114, 128] : by === 'date' ? gradAt(nk > 1 ? 0.05 + 0.95 * k / (nk - 1) : 0.5) : hex(L1PAL[k % L1PAL.length]));
+    const cnt = new Int32Array(cats.length), ns = new Int32Array(cats.length); sk.forEach(k => ns[k]++);
+    for (let i = 0; i < n; i++) { const k = sk[M.sc[i]]; key[i] = k; cnt[k]++; set(i, cc[k], 0.75); }
+    cats.forEach((c, k) => legend.push({ k, id: c, name: c, sub: `${ns[k]} slide${ns[k] === 1 ? '' : 's'}`, color: toHex(cc[k]), n: cnt[k] }));
+    if (by !== 'date') legend.sort((a, b) => b.n - a.n);
   } else if (by === 'src') {
     const S = M.srcs, cc = [[96, 165, 250], [52, 211, 153], [251, 191, 36]], cnt = new Int32Array(S.length);
     for (let i = 0; i < n; i++) { const k = S.indexOf(M.src[i]); key[i] = k; cnt[k]++; set(i, cc[k % 3], 0.75); }
@@ -118,7 +133,7 @@ function mapColour(by) {
 }
 
 function mapCentroids(C) {   // label position of each legend key: the densest 64x64 cell of its points
-  if (!['l1', 'l2'].includes(C.by)) return [];
+  if (!['l1', 'l2', 'slide'].includes(C.by) && !META[C.by]) return [];
   const M = MAP, n = M.n, G = 64, nk = C.legend.length ? Math.max(...C.legend.map(l => l.k)) + 1 : 0, cnt = new Int32Array(nk * G * G);
   const gi = v => Math.max(0, Math.min(G - 1, Math.floor((v + 1.1) / 2.2 * G)));
   for (let i = 0; i < n; i++) cnt[C.key[i] * G * G + gi(M.y[i]) * G + gi(M.x[i])]++;
@@ -153,7 +168,7 @@ async function showMap(opts = {}) {
   MV = { cx: 0, cy: 0, z: 1, by: opts.by || (prev && prev.by) || localStorage.getItem('mapBy') || 'l1', hl: new Set(), preview: null,
     pt: (prev && prev.pt) || 1, hover: -1, pin: -1, alive: true, filter: '' };
   if (prev && !opts.by && !opts.cell) Object.assign(MV, { cx: prev.cx, cy: prev.cy, z: prev.z });
-  if (!BY[MV.by] || (CONT[MV.by] && !MAP.pct[MV.by])) MV.by = 'l1';
+  if (!BY[MV.by] || !hasBy(MV.by)) MV.by = 'l1';
   mapGL(); mapRecolour();
   if (opts.key != null) {
     const l = MV.C.legend.find(x => x.id === String(opts.key));
@@ -255,7 +270,7 @@ function mapLegend() {
   const C = MV.C, cont = !!CONT[MV.by];
   const total = C.legend.reduce((a, l) => a + l.n, 0);
   $('#list').innerHTML = `<div class="lh"><div class="row"><b style="color:var(--fg)">${fmtN(MAP.n)}</b> cells on the map<span class="sp"></span><button id="mclr" class="ghost small" style="${MV.hl.size ? '' : 'display:none'}" onclick="MV.hl.clear(); mapBuffers(); mapLegend()">clear highlight</button></div>
-    <div class="row" style="margin-top:6px">Colour by <select id="mby" onchange="MV.by=this.value; mapRecolour()">${Object.entries(BY).filter(([k]) => !CONT[k] || MAP.pct[k]).filter(([k]) => k !== 'src' || MAP.srcs.length)
+    <div class="row" style="margin-top:6px">Colour by <select id="mby" onchange="MV.by=this.value; mapRecolour()">${Object.entries(BY).filter(([k]) => hasBy(k))
       .map(([k, v]) => `<option value="${k}" ${k === MV.by ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
     ${cont ? `<div class="grad" style="background:linear-gradient(90deg, ${GRAD.map(([t, c]) => `${c} ${t * 100}%`).join(', ')})"></div><div class="row small" style="padding:0 14px"><span>low</span><span class="sp"></span><span>high (rank among map cells)</span></div>` : ''}
     ${C.legend.length > 14 ? `<input id="mflt" placeholder="filter…" style="width:100%; margin-top:8px" value="${esc(MV.filter)}" oninput="MV.filter=this.value; mapLegendItems()">` : ''}
@@ -266,7 +281,7 @@ function mapLegendItems() {
   const C = MV.C, f = (MV.filter || '').toLowerCase();
   const items = C.legend.filter(l => !f || `${l.name} ${l.sub || ''}`.toLowerCase().includes(f));
   $('#mleg').innerHTML = items.map(l => `<div class="lg ${MV.hl.has(l.k) ? 'on' : ''}" data-k="${l.k}" title="${esc(l.sub || '')}"><span class="sw" style="background:${l.color}"></span>
-    <span class="nm"><b>${esc(l.name)}</b>${l.sub && ['l1', 'l2'].includes(C.by) ? ` <span class="mut">${esc(l.sub)}</span>` : ''}</span><span class="sp"></span><span class="mut">${fmtS(l.n)}</span></div>`).join('')
+    <span class="nm"><b>${esc(l.name)}</b>${l.sub && C.by !== 'label' ? ` <span class="mut">${esc(l.sub)}</span>` : ''}</span><span class="sp"></span><span class="mut">${fmtS(l.n)}</span></div>`).join('')
     || `<div class="lh">${C.by === 'label' && !f ? 'No labels yet. Labelled cells and accepted clusters appear here as you review.' : 'nothing matches'}</div>`;
   $('#mleg').querySelectorAll('.lg').forEach(e => {
     const k = +e.dataset.k;
@@ -304,14 +319,15 @@ function mapDraw() {
   if (MAP.n > MV.nDim) { gl.uniform1f(u.sz, sz * 1.35); gl.drawArrays(gl.POINTS, MV.nDim, MAP.n - MV.nDim); }
   const g = MV.ov.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
   const showL2 = MV.C.by === 'l2' && (MV.z >= 1.7 || MV.hlSet.size);
-  if (MV.C.by === 'l1' || showL2) {   // cluster names at their densest spot
+  const big = MV.C.by === 'l1' || !!META[MV.C.by];
+  if (big || showL2 || (MV.C.by === 'slide' && MV.hlSet.size)) {   // names at their densest spot
     g.textAlign = 'center'; g.lineJoin = 'round';
     for (const c of MV.cent) {
       if (MV.hlSet.size && !MV.hlSet.has(c.k)) continue;
       const [sx, sy] = mapToScreen(c.x, c.y); if (sx < -80 || sy < -20 || sx > W + 80 || sy > H + 20) continue;
-      g.font = `650 ${MV.C.by === 'l1' ? 14 : 12}px -apple-system, sans-serif`; g.lineWidth = 4; g.strokeStyle = 'rgba(0,0,0,.75)'; g.fillStyle = '#fff';
+      g.font = `650 ${big ? 14 : 12}px -apple-system, sans-serif`; g.lineWidth = 4; g.strokeStyle = 'rgba(0,0,0,.75)'; g.fillStyle = '#fff';
       g.strokeText(c.id, sx, sy); g.fillText(c.id, sx, sy);
-      if (c.sub && (MV.C.by === 'l1' || MV.z >= 3 || MV.hlSet.size)) { g.font = '11px -apple-system, sans-serif'; g.fillStyle = '#d1d5db'; g.strokeText(c.sub, sx, sy + 14); g.fillText(c.sub, sx, sy + 14); }
+      if (c.sub && (big || MV.z >= 3 || MV.hlSet.size)) { g.font = '11px -apple-system, sans-serif'; g.fillStyle = '#d1d5db'; g.strokeText(c.sub, sx, sy + 14); g.fillText(c.sub, sx, sy + 14); }
     }
   }
   for (const [i, colr] of [[MV.hover, '#fff'], [MV.pin, '#22d3ee']]) {
@@ -327,6 +343,7 @@ function mapCard(i, sx, sy, pinned) {
   const M = MAP, el = $('#mcard'); if (!el) return;
   const id = M.ids[i], l1 = M.l1s[M.l1c[i]], l2 = M.l2s[M.l2c[i]], c2 = (clusterInfo || {})[l2] || {}, c1 = (clusterInfo || {})[l1] || {};
   const e = encodeURIComponent(id), lab = MAPLAB.cells[id];
+  const scan = ['scanner_id', 'scan_profile', 'scan_date'].map(k => metaOf(k, M.sc[i])).filter(Boolean).join(' · ');
   const score = (k, label) => { const v = M[k] && M[k][i]; if (v == null) return ''; const p = M.pct[k][i];
     return `<span>${label}</span><span>${k === 'area' ? `${fmtN(v)} µm²` : (+v).toFixed(2)}<span class="bar2"><i style="width:${(p * 100).toFixed(0)}%; background:${toHex(gradAt(p))}"></i></span> <span class="mut">${(p * 100).toFixed(p > 0.99 ? 1 : 0)}th pct</span></span>`; };
   const clab = c => c.label ? pill(c.status || 'flag', c.label) : c.name1 ? `<span class="mut" title="CONCH text-prompt suggestion, not validated">suggests ${esc(nm(c.name1))} ${pct(c.p1)}</span>` : '';
@@ -338,11 +355,12 @@ function mapCard(i, sx, sy, pinned) {
       <div style="font-size:14px"><span class="sw" style="display:inline-block; width:10px; height:10px; border-radius:50%; background:${l1Color(l1)}; margin-right:6px"></span><b>${esc(l1)}</b> › <b>${esc(l2)}</b> ${clab(c2) || clab(c1)}</div>
       <div class="mut">${c2.size ? `fine cluster: ${fmtS(c2.size)} cells · ${c2.n_slides} slides` : ''}${c1.label || c1.name1 ? ` · broad ${esc(l1)}: ${esc(clusterName(l1))}` : ''}</div>
       ${c2.signature ? `<div class="mut small">${esc(sig(c2.signature, 3))}</div>` : ''}
-      <div class="kv"><span>slide</span><span>${esc(M.slides[M.sc[i]])}</span>${score('atypia', 'atypia')}${score('rare', 'outlier')}${score('area', 'size')}
+      <div class="kv"><span>slide</span><span>${esc(M.slides[M.sc[i]])}${metaOf('slide_name', M.sc[i]) ? ` <span class="mut">${esc(metaOf('slide_name', M.sc[i]))}</span>` : ''}</span>
+        ${scan ? `<span>scan</span><span class="mut">${esc(scan)}</span>` : ''}${score('atypia', 'atypia')}${score('rare', 'outlier')}${score('area', 'size')}
         ${lab ? `<span>your label</span><span><b>${esc(nm(lab))}</b></span>` : ''}${M.src ? `<span>on the map as</span><span class="mut">${esc(SRC_NAME[M.src[i]] || M.src[i])}</span>` : ''}</div>
       ${pinned ? `<div class="row" style="margin-top:10px"><button class="primary" onclick="openCtx('${esc(id)}')">Open in slide</button><button onclick="openCluster('${esc(l2)}')">Cluster ${esc(l2)}</button><button onclick="openSlide('${esc(M.slides[M.sc[i]])}')">Slide</button><span class="sp"></span><button class="ghost" onclick="MV.pin=-1; mapCardHide(); mapDirty()">✕</button></div>` : ''}`;
     clearTimeout(mapCtxT);
-    mapCtxT = setTimeout(() => { const im = $('#mctx'); if (im && MV.cardId === id) im.src = `/api/cell/${e}/context.jpg?fov=150&px=264`; }, pinned ? 0 : 280);
+    mapCtxT = setTimeout(() => { const im = $('#mctx'); if (im && MV.cardId === id) im.src = `/api/cell/${e}/context.jpg?fov=150&px=264&o=poly`; }, pinned ? 0 : 280);
   }
   el.classList.toggle('pin', pinned); el.style.display = 'block'; MV.cardAt = i; mapCardPlace(sx, sy);
 }

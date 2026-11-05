@@ -55,8 +55,11 @@ bash slurm/review.sh 4        # hours (≤ 24); 4 CPU / 48 GB, no GPU; ready in 
 - Cells in debris-triaged clusters, and cells that resemble them, are never queued.
 
 **Map tab** (UMAP of ~350k cells: every exemplar/candidate plus a random sample, ≥ 300 per fine cluster)
-- **Colour by** broad/fine cluster, label, atypia or rare score, cell size, slide.
-- **Hover** a dot for the cell, its mask, its context and cluster info; **click** pins the card (Esc unpins).
+- **Colour by** broad/fine cluster, label, atypia or rare score, cell size, slide, or scan metadata
+  (scanner, scan profile/stain, scanner + profile batch, scan date). Scan-metadata colours show whether
+  cells group by scan rather than by morphology.
+- **Hover** a dot for the cell, its mask, a 150 µm context view with the cell's outline drawn in cyan, and
+  cluster and scan info; **click** pins the card (Esc unpins).
 - **Legend:** click to highlight, double-click to zoom; scroll/drag to zoom and pan the map.
 - **Show on map** on cluster and slide pages highlights those cells.
 

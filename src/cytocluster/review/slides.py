@@ -106,6 +106,9 @@ def build_slides(cells: pd.DataFrame, manifest: pd.DataFrame, crops_dir: str | P
     return slides
 
 
+META_COLS = ["slide_name", "scanner_id", "scan_profile", "scan_batch", "scan_date"]   # manifest columns shown
+
+
 class SlideReader:
     """Lazy per-slide access for the review app (small LRU caches; thread-safe)."""
 
@@ -120,6 +123,8 @@ class SlideReader:
         self.detect_dir = Path(detect_dir) if detect_dir else None
         man = pd.read_parquet(manifest_path) if manifest_path and Path(manifest_path).exists() else pd.DataFrame()
         self.paths = dict(zip(man.slide_uid, man.path)) if len(man) else {}
+        keep = [c for c in META_COLS if c in man]
+        self.manifest = man.set_index("slide_uid")[keep] if len(man) and keep else pd.DataFrame()
         self.cache = cache
         self._cells: OrderedDict = OrderedDict()
         self._crops: OrderedDict = OrderedDict()
@@ -175,8 +180,26 @@ class SlideReader:
                  max_level=self.max_level(int(s.width), int(s.height)), tiles=uid in self.paths)
         return {k: (None if isinstance(v, float) and v != v else v) for k, v in r.items()}
 
+    def outline(self, uid: str, cell_id: str, grow: float = 0.0):
+        """Detected outline of one cell as a shapely Polygon in level-0 px (grown by ``grow`` px), or None."""
+        import shapely
+
+        d = self.detections(uid)
+        if d is None:
+            return None
+        w = d.loc[d.cell_id == cell_id, "wkt"]
+        if not len(w) or w.iloc[0] is None:
+            return None
+        g = shapely.from_wkt(w.iloc[0])
+        if g.geom_type == "MultiPolygon":
+            g = max(g.geoms, key=lambda x: x.area)
+        if grow:
+            g = g.buffer(grow, join_style="round")
+        return None if g.is_empty or g.geom_type != "Polygon" else g
+
     def context(self, cell_id: str, fov_um: float = 150, px: int = 512) -> bytes | None:
-        """JPEG of the WSI around a cell (``fov_um`` wide), with the cell ringed."""
+        """JPEG of the WSI around a cell (``fov_um`` wide), the cell outlined by its detected polygon (a ring
+        around the centre when there is no outline)."""
         c = self.cell(cell_id)
         if c is None or c.get("cx") is None or c["slide_uid"] not in self.paths:
             return None
@@ -184,13 +207,23 @@ class SlideReader:
         with self._lock:
             wsi = self._slide(uid)
             fov0 = fov_um / wsi.mpp
-            img = wsi.read_region_mpp(c["cx"] - fov0 / 2, c["cy"] - fov0 / 2, fov_um, fov_um, fov_um / px)
+            x0, y0 = c["cx"] - fov0 / 2, c["cy"] - fov0 / 2
+            img = wsi.read_region_mpp(x0, y0, fov_um, fov_um, fov_um / px)
         im = Image.fromarray(img).convert("RGB")
         dr = ImageDraw.Draw(im)
-        r_um = max(6.0, 1.3 * float(np.sqrt((c.get("area_um2") or 200) / np.pi)))
-        r = r_um * px / fov_um
-        m = px / 2
-        dr.ellipse([m - r, m - r, m + r, m + r], outline=(0, 200, 255), width=max(2, px // 200))
+        lw = max(2, px // 200)
+        try:
+            g = self.outline(uid, cell_id, grow=1.0 / wsi.mpp)       # 1 um outside the edge, so it stays visible
+        except Exception:  # noqa: BLE001 - unreadable detection table: fall back to the ring
+            g = None
+        if g is not None:
+            pts = [((x - x0) * px / fov0, (y - y0) * px / fov0) for x, y in g.exterior.coords]
+            dr.line(pts, fill=(0, 0, 0), width=lw + 2, joint="curve")
+            dr.line(pts, fill=(0, 220, 255), width=lw, joint="curve")
+        else:
+            r = max(6.0, 1.3 * float(np.sqrt((c.get("area_um2") or 200) / np.pi))) * px / fov_um
+            m = px / 2
+            dr.ellipse([m - r, m - r, m + r, m + r], outline=(0, 200, 255), width=lw)
         bar = 20 if fov_um < 300 else 100                                  # scale bar
         L = bar * px / fov_um
         dr.rectangle([px - 12 - L, px - 16, px - 12, px - 11], fill=(0, 0, 0))

@@ -428,7 +428,7 @@ async function showHeldout(at){
   $('#list').innerHTML = `<div class="lh"><div style="color:var(--fg)"><b>${ho.done}</b> of ${ho.total} labelled</div>
     <div>uniformly random cells, shown blind; these labels only measure accuracy and never train the model</div></div>
     <div class="ho-dots">${ho.cells.map((c,i) => `<span class="${c.label?'d':''}${i===hoAt?' at':''}" title="${i+1}${c.label?' · '+esc(nm(c.label)):''}" onclick="showHeldout(${i})"></span>`).join('')}</div>`;
-  const c = ho.cells[hoAt], id = encodeURIComponent(c.cell_id), ctx = f => `/api/cell/${id}/context.jpg?fov=${f}`;
+  const c = ho.cells[hoAt], id = encodeURIComponent(c.cell_id), ctx = f => `/api/cell/${id}/context.jpg?fov=${f}&o=poly`;
   const hide = `onerror="this.parentElement.style.display='none'"`;
   if (hoV) { hoV.destroy(); hoV = null; }
   $('#main').scrollTop = 0; $('#main').innerHTML = `<div class="ph"><h2>Held-out · ${hoAt+1} / ${ho.total}</h2>
@@ -607,7 +607,7 @@ async function openCtx(id){
   box.innerHTML = `<p class="mut">loading ${esc(id)}…</p>`;
   const [c] = await Promise.all([api(`/api/cell/${encodeURIComponent(id)}/info`).catch(e => ({error: e.message})), loadClusterInfo()]);
   if (c.error) { box.innerHTML = `<p class="mut">No slide context for ${esc(id)}: ${esc(c.error)}</p><button onclick="closeCtx()">Close</button>`; return; }
-  const live = c.tiles && typeof OpenSeadragon !== 'undefined', ctx = f => `/api/cell/${encodeURIComponent(id)}/context.jpg?fov=${f}`;
+  const live = c.tiles && typeof OpenSeadragon !== 'undefined', ctx = f => `/api/cell/${encodeURIComponent(id)}/context.jpg?fov=${f}&o=poly`;
   box.innerHTML = `<div class="row"><h2 style="font-size:17px" id="ctxid"></h2><span class="sp"></span><button class="ghost" onclick="closeCtx()" title="Esc">Close ✕</button></div>
     <div class="sub" id="ctxsub"></div>
     <div class="vwrap"><div class="crops" id="ctxcrops"></div>

@@ -303,6 +303,14 @@ def _check_map_and_viewer(out, bundle, db, tax, uid, cid, run):
     assert body["n"] == len(m) and len(body["x"]) == len(m) and set(body["ids"]) == set(m.cell_id)
     assert len(body["l2"]) == len(m) and body["meta"]["n"] == len(m)
     assert set(c.get("/api/map/labels").json()) == {"cells", "clusters"}
+    assert "slide_name" in body["smeta"] and all(len(v) == len(body["slides"]) for v in body["smeta"].values())
+    from cytocluster.review.slides import SlideReader
+
+    man = out / "manifest" / "manifest.parquet"
+    sr = SlideReader(bundle, out / "crops", man, detect_dir=out / "detect")
+    g = sr.outline(uid, cid)
+    assert g is not None and g.area > 0 and sr.outline(uid, cid, grow=4).area > g.area and sr.outline(uid, "x_1") is None
+    assert sr.context(cid, 100, 256) != SlideReader(bundle, out / "crops", man).context(cid, 100, 256)  # polygon vs ring
     plain = c.get(f"/img/{cid}.jpg").content
     for v in ("cell", "fit"):
         r = c.get(f"/img/{cid}.jpg", params={"view": v})
