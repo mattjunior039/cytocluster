@@ -800,7 +800,8 @@ def review_serve(config: str = ConfigOpt, overrides: list[str] = OverOpt):
     a = create_app(str(outputs_dir(cfg, "review", "bundle")), review_db(cfg), _taxonomy_path(cfg), r.purity_accept_lower,
                    r.purity_reject_upper, int(r.purity_sample), dict(cfg.get("active", None) or {}),
                    str(outputs_dir(cfg, "crops")), str(outputs_dir(cfg, "manifest") / "manifest.parquet"),
-                   _propagate_launcher(cfg, config, overrides))
+                   _propagate_launcher(cfg, config, overrides), detect_dir=str(outputs_dir(cfg, "detect")),
+                   mask_dilate_um=float(r.get("mask_dilate_um", 1.0)))
     typer.echo(f"open http://{r.host}:{r.port}")
     uvicorn.run(a, host=r.host, port=int(r.port), log_level="warning")
 
@@ -827,6 +828,22 @@ def review_slides(config: str = ConfigOpt, overrides: list[str] = OverOpt,
     out = build_slides(cl, _manifest(cfg), outputs_dir(cfg, "crops"), outputs_dir(cfg, "review", "bundle"),
                        thumb_px, workers)
     typer.echo(f"{len(out)} slides -> {outputs_dir(cfg, 'review', 'bundle')}")
+
+
+@app.command("review-map")
+def review_map(config: str = ConfigOpt, overrides: list[str] = OverOpt,
+               jobs: int = typer.Option(-1, help="UMAP threads (-1 = all)")):
+    """UMAP of the clustering for the review app's Map tab (adds map.parquet to the existing review bundle)."""
+    from cytocluster.review.cellmap import build_map
+
+    cfg, _ = _setup("review-map", config, overrides)
+    cells, Z = _batch_outputs(cfg)
+    cl = pd.read_parquet(outputs_dir(cfg, "cluster") / "cells.parquet", columns=["cell_id", "slide_uid", "l1", "l2"])
+    assert (cl.cell_id.values == cells.cell_id.values).all(), "cluster and batch outputs are not aligned"
+    del cells
+    opts = dict(cfg.review.get("map", None) or {})
+    m = build_map(cl, Z, outputs_dir(cfg, "review", "bundle"), outputs_dir(cfg, "crops"), opts, int(cfg.run.seed), jobs)
+    typer.echo(f"map: {len(m)} points -> {outputs_dir(cfg, 'review', 'bundle')}")
 
 
 @app.command("review-merge")

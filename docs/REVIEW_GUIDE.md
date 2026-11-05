@@ -54,13 +54,22 @@ bash slurm/review.sh 4        # hours (≤ 24); 4 CPU / 48 GB, no GPU; ready in 
 - The left panel shows cross-validated accuracy.
 - Cells in debris-triaged clusters, and cells that resemble them, are never queued.
 
+**Map tab** (UMAP of ~350k cells: every exemplar/candidate plus a random sample, ≥ 300 per fine cluster)
+- **Colour by** broad/fine cluster, label, atypia or rare score, cell size, slide.
+- **Hover** a dot for the cell, its mask, its context and cluster info; **click** pins the card (Esc unpins).
+- **Legend:** click to highlight, double-click to zoom; scroll/drag to zoom and pan the map.
+- **Show on map** on cluster and slide pages highlights those cells.
+
 **Held-out tab** (blind evaluation)
-- 300 random cells, one at a time, with 150 µm and 600 µm context; no cluster or model hints.
+- 300 random cells, one at a time, with a zoomable slide view; no cluster or model hints.
 - **←/→** move, **Enter** saves and advances. Each reviewer labels independently.
 - These labels are never trained on; they measure how accurate the propagated labels are.
 
 **Everywhere**
-- Double-click any cell for 150 µm and 600 µm views read live from the WSI.
+- **Cells: Crop | Cell only | Cell, zoomed** (top bar): show the full crop, or only the segmented cell
+  (detection mask; neighbours greyed out), optionally enlarged to fill the tile.
+- Double-click any cell to open the slide around it: scroll to zoom, drag to pan, outlines of this cell or of
+  all detected cells (with their clusters on hover); click another outlined cell to switch to it.
 - New classes: **＋ New class…** at the bottom of any class menu.
 - Prefer **Unsure**/**Skip** to guessing.
 

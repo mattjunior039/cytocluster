@@ -283,6 +283,50 @@ def create_app_with(bundle, db, tax, launcher):
     return create_app(str(bundle), str(db), tax, propagate=launcher)
 
 
+def _check_map_and_viewer(out, bundle, db, tax, uid, cid, run):
+    """UMAP map, cell-only crops, Deep Zoom tiles and detection outlines."""
+    import io
+
+    from fastapi.testclient import TestClient
+    from PIL import Image
+
+    from cytocluster.review.app import create_app
+
+    run("review-map", "--jobs", "1", "-o", "review.map.n_random=20", "-o", "review.map.min_per_l2=2")
+    m = pd.read_parquet(bundle / "map.parquet")
+    held = set(pd.read_parquet(bundle / "heldout.parquet").cell_id)
+    assert len(m) >= 20 and m.cell_id.is_unique and not held & set(m.cell_id)
+    assert m[["x", "y"]].abs().max().max() <= 1 + 1e-6 and m.cx.notna().all()
+    c = TestClient(create_app(str(bundle), str(db), tax, crops_dir=str(out / "crops"),
+                              manifest_path=str(out / "manifest" / "manifest.parquet"), detect_dir=str(out / "detect")))
+    body = c.get("/api/map").json()
+    assert body["n"] == len(m) and len(body["x"]) == len(m) and set(body["ids"]) == set(m.cell_id)
+    assert len(body["l2"]) == len(m) and body["meta"]["n"] == len(m)
+    assert set(c.get("/api/map/labels").json()) == {"cells", "clusters"}
+    plain = c.get(f"/img/{cid}.jpg").content
+    for v in ("cell", "fit"):
+        r = c.get(f"/img/{cid}.jpg", params={"view": v})
+        assert r.status_code == 200 and r.content != plain
+        assert Image.open(io.BytesIO(r.content)).size == Image.open(io.BytesIO(plain)).size
+    w = c.get(f"/api/cell/{cid}/where").json()
+    assert w["slide_uid"] == uid and w["tiles"] and "l2" not in w and "atypia_score" not in w
+    top = w["max_level"]
+    assert top == 11                                                # 2048 px slide
+    t = c.get(f"/api/slide/{uid}/tiles/{top}/1_1.jpg")
+    assert t.status_code == 200 and Image.open(io.BytesIO(t.content)).size == (512, 512)
+    assert Image.open(io.BytesIO(c.get(f"/api/slide/{uid}/tiles/{top - 3}/0_0.jpg").content)).size == (256, 256)
+    assert c.get(f"/api/slide/{uid}/tiles/{top}/4_0.jpg").status_code == 404
+    assert c.get(f"/api/slide/{uid}/tiles/{top + 1}/0_0.jpg").status_code == 404
+    pg = c.get(f"/api/slide/{uid}/polygons", params={"x0": 0, "y0": 0, "x1": 2048, "y1": 2048}).json()
+    assert pg["available"] and pg["cells"] and all(len(p["p"]) >= 6 and p["p"].__len__() % 2 == 0 for p in pg["cells"])
+    assert all("l2" in p for p in pg["cells"])
+    one = c.get(f"/api/slide/{uid}/polygons", params={"cell": cid, "blind": True}).json()["cells"]
+    assert [p["id"] for p in one] == [cid] and "l2" not in one[0]
+    assert len(c.get(f"/api/slide/{uid}/polygons", params={"x0": 0, "y0": 0, "x1": 2048, "y1": 2048, "limit": 3}).json()["cells"]) == 3
+    assert c.get("/vendor/openseadragon.min.js").status_code == 200 and c.get("/vendor/.hidden").status_code == 404
+    assert c.get("/js/map.js").status_code == 200 and c.get("/js/index.html").status_code == 404
+
+
 def _check_slides(out, bundle, db, run):
     """Slide-by-slide review: tables, thumbnails, composition, any-cell crops, WSI context, slide AL, merge."""
     import shutil
@@ -326,6 +370,7 @@ def _check_slides(out, bundle, db, run):
     info = c.get(f"/api/cell/{cells[0]['cell_id']}/info").json()
     assert info["slide_uid"] == uid and 0 <= info["x"] <= 1
     assert c.get("/api/cell/nope_1/context.jpg").status_code == 404
+    _check_map_and_viewer(out, bundle, db2, tax, uid, cells[0]["cell_id"], run)
     al = c.get("/api/al/next", params={"slide": uid, "n": 4}).json()["cells"]
     assert al and all(x["cell_id"].startswith(uid + "_") for x in al)
     assert c.post(f"/api/slide/{uid}/review", json={"status": "reviewed", "impression": "NILM"}, headers=H).json()["ok"]

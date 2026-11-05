@@ -9,19 +9,27 @@ Workflow per cluster:
      Wilson 95% CI decides accept / sample more / split.
 Every action is appended to an audit log (who, when, what).
 
+Any crop can be shown as the whole crop, the cell only (its detection polygon, slightly grown) or the cell only
+scaled to fill the image. The cell-in-slide view is a pan/zoom viewer over Deep Zoom tiles read live from the WSI,
+with the detection outlines of the cells in view. The Map tab (when ``review-map`` has been run) is a UMAP of the
+clustering with a card for the cell under the pointer.
+
 Slide by slide (when ``review-slides`` has been run): pick a slide, see its cluster composition against the cohort,
 its candidates and its share of the label-next queue, then record a slide-level impression. Any cell can be opened
 in its whole-slide context (read live from the WSI, so the app must run on the cluster).
 """
 
 
+import gzip
 import io
 import json
 import os
 import sqlite3
 import subprocess
+import threading
 import time
 import uuid
+from collections import OrderedDict
 from pathlib import Path
 
 import pandas as pd
@@ -113,13 +121,15 @@ def heldout_labels(store: Store) -> pd.DataFrame:
 
 def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: float = 0.80,
                reject_upper: float = 0.60, batch_n: int = 30, active: dict | None = None,
-               crops_dir: str | None = None, manifest_path: str | None = None, propagate: dict | None = None):
+               crops_dir: str | None = None, manifest_path: str | None = None, propagate: dict | None = None,
+               detect_dir: str | None = None, mask_dilate_um: float = 1.0):
     """``propagate``: {"dir": all-cell label outputs of this DB, "submit": sbatch argv (or None), "local": argv run as
     a child process when there is no scheduler} for the "Update labels for all cells" button."""
     from fastapi import Body, FastAPI, HTTPException, Request
     from fastapi.responses import FileResponse, JSONResponse, Response
 
     from cytocluster.review.active import load_queue
+    from cytocluster.review.imaging import cell_only
     from cytocluster.review.slides import SlideReader
     from cytocluster.store.crops import CropReader
 
@@ -133,6 +143,11 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
     neighbours = {lvl: pd.read_parquet(b / f"neighbours_{lvl}.parquet") for lvl in ("l1", "l2")
                   if (b / f"neighbours_{lvl}.parquet").exists()}
     taxonomy = yaml.safe_load(open(taxonomy_path))
+    cmap = pd.read_parquet(b / "map.parquet") if (b / "map.parquet").exists() else pd.DataFrame()
+    if len(cmap) and "off_jpg" in cmap:   # map cells outside the bundle: their crops come from the map table
+        extra = cmap.loc[~cmap.cell_id.isin(crop_index.cell_id) & cmap.off_jpg.notna(),
+                         [c for c in crop_index.columns if c in cmap]]
+        crop_index = pd.concat([crop_index, extra], ignore_index=True)
     reader = CropReader(crop_index)
     store = Store(db_path)
     if len(heldout):   # registered for good: a later bundle with another sample never releases these for training
@@ -142,7 +157,7 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
     held_ids = [str(c) for c in heldout.cell_id] if len(heldout) else []
     held_set = set(held_ids)
     queue = load_queue(b, active)
-    slides = SlideReader(b, crops_dir, manifest_path) if (b / "slides.parquet").exists() else None
+    slides = SlideReader(b, crops_dir, manifest_path, detect_dir=detect_dir) if (b / "slides.parquet").exists() else None
     app = FastAPI(title="CytoCluster review", docs_url=None, redoc_url=None)
     prop = PropagateRunner(propagate)
 
@@ -324,20 +339,62 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
                    audit=(reviewer(req), "heldout_label", {"cell_id": cell_id, "label": payload["label"]}))
         return {"ok": True}
 
-    @app.get("/img/{cell_id}.jpg")
-    def img(cell_id: str, kind: str = "jpg"):
+    def crop_row(cell_id: str):
         if cell_id in reader.index.index:
-            r = reader.index.loc[cell_id]
-        else:   # cells outside the bundle (slide galleries) come from the full crop store
-            r = slides.crop_row(cell_id) if slides is not None else None
-            if r is None:
-                raise HTTPException(404, cell_id)
+            return reader.index.loc[cell_id]
+        r = slides.crop_row(cell_id) if slides is not None else None   # slide galleries: the full crop store
+        if r is None:
+            raise HTTPException(404, cell_id)
+        return r
+
+    def crop_bytes(r, kind: str) -> bytes | None:
         key = kind.replace(".", "_")
         if f"off_{key}" not in r or pd.isna(r[f"off_{key}"]):
+            return None
+        return reader._read(os.path.join(r.shard_dir, r.shard), r[f"off_{key}"], r[f"len_{key}"])
+
+    masked: OrderedDict = OrderedDict()
+    masked_lock = threading.Lock()
+
+    @app.get("/img/{cell_id}.jpg")
+    def img(cell_id: str, kind: str = "jpg", view: str = ""):
+        """``view``: "" whole crop | "cell" cell only | "fit" cell only, scaled to fill (no mask: whole crop)."""
+        r = crop_row(cell_id)
+        hdr = {"Cache-Control": "max-age=86400"}
+        if view in ("cell", "fit") and kind == "jpg":
+            with masked_lock:
+                data = masked.get((cell_id, view))
+            if data is None:
+                jpg, mask = crop_bytes(r, "jpg"), crop_bytes(r, "mask.png")
+                if jpg is None:
+                    raise HTTPException(404, kind)
+                if mask is None:
+                    return Response(jpg, media_type="image/jpeg", headers={**hdr, "X-Cell-Mask": "none"})
+                mpp = float(r["crop_mpp"]) if "crop_mpp" in r and pd.notna(r["crop_mpp"]) else 96 / 336
+                data = cell_only(jpg, mask, int(round(mask_dilate_um / mpp)), fit=view == "fit")
+                with masked_lock:
+                    masked[(cell_id, view)] = data
+                    while len(masked) > 4000:
+                        masked.popitem(last=False)
+            return Response(data, media_type="image/jpeg", headers=hdr)
+        data = crop_bytes(r, kind)
+        if data is None:
             raise HTTPException(404, kind)
-        data = reader._read(os.path.join(r.shard_dir, r.shard), r[f"off_{key}"], r[f"len_{key}"])
-        return Response(data, media_type="image/png" if kind.endswith("png") else "image/jpeg",
-                        headers={"Cache-Control": "max-age=86400"})
+        return Response(data, media_type="image/png" if kind.endswith("png") else "image/jpeg", headers=hdr)
+
+    @app.get("/js/{name}")
+    def js(name: str):
+        p = STATIC / name
+        if "/" in name or "\\" in name or name.startswith(".") or not name.endswith(".js") or not p.is_file():
+            raise HTTPException(404, name)
+        return FileResponse(p, media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/vendor/{name}")
+    def vendor(name: str):
+        p = STATIC / "vendor" / name
+        if "/" in name or "\\" in name or name.startswith(".") or not p.is_file():
+            raise HTTPException(404, name)
+        return FileResponse(p, headers={"Cache-Control": "max-age=86400"})
 
     def need_slides():
         if slides is None:
@@ -418,6 +475,64 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
                    audit=(reviewer(req), "slide_review", {"slide_uid": uid, **payload}))
         return {"ok": True}
 
+    @app.get("/api/slide/{uid}/tiles/{level}/{col}_{row}.jpg")
+    def slide_tile(uid: str, level: int, col: int, row: int):
+        sr = need_slides()
+        need_uid(uid)
+        try:
+            data = sr.tile(uid, level, col, row)
+        except Exception as e:  # noqa: BLE001 - unreadable slide region
+            raise HTTPException(500, f"could not read slide: {e}") from e
+        if data is None:
+            raise HTTPException(404, "no such tile")
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
+
+    @app.get("/api/slide/{uid}/polygons")
+    def slide_polygons(uid: str, x0: float = 0, y0: float = 0, x1: float = 0, y1: float = 0, tol: float = 1.0,
+                       cell: str | None = None, blind: bool = False, limit: int = 4000):
+        """Detection outlines (level-0 px) of the cells in a rectangle, or of one ``cell``."""
+        sr = need_slides()
+        need_uid(uid)
+        if cell is None and (x1 - x0) * (y1 - y0) > 4e8:   # ~5 mm2 at 0.25 um/px: zoom in first
+            return {"cells": [], "too_large": True}
+        p = sr.polygons(uid, x0, y0, x1, y1, tol, min(max(1, limit), 8000), cell, blind)
+        if p is None:
+            return {"cells": [], "available": False}
+        return {"cells": p, "available": True}
+
+    map_cache: dict = {}
+
+    @app.get("/api/map")
+    def get_map():
+        """Points of the Map tab as columns (gzip JSON, built once)."""
+        if not len(cmap):
+            raise HTTPException(404, "no map in this bundle (run review-map)")
+        if "gz" not in map_cache:
+            m = cmap
+            cat = {c: pd.Categorical(m[c].astype(str)) for c in ("slide_uid", "l1", "l2")}
+            r3 = lambda c: [None if v != v else round(float(v), 4) for v in m[c]] if c in m else None  # noqa: E731
+            body = {"n": len(m), "ids": m.cell_id.astype(str).tolist(), "x": [round(float(v), 5) for v in m.x],
+                    "y": [round(float(v), 5) for v in m.y],
+                    "slides": list(cat["slide_uid"].categories), "s": cat["slide_uid"].codes.tolist(),
+                    "l1s": list(cat["l1"].categories), "l1": cat["l1"].codes.tolist(),
+                    "l2s": list(cat["l2"].categories), "l2": cat["l2"].codes.tolist(),
+                    "src": m.src.astype(str).tolist() if "src" in m else None,
+                    "atypia": r3("atypia_score"), "rare": r3("rare_score"),
+                    "area": [None if v != v else int(round(float(v))) for v in m.area_um2] if "area_um2" in m else None,
+                    "meta": json.loads((b / "map.json").read_text()) if (b / "map.json").exists() else {}}
+            map_cache["gz"] = gzip.compress(json.dumps(body, separators=(",", ":")).encode(), 6)
+        return Response(map_cache["gz"], media_type="application/json",
+                        headers={"Content-Encoding": "gzip", "Cache-Control": "no-cache"})
+
+    @app.get("/api/map/labels")
+    def map_labels():
+        """Current reviewer labels of the map's cells and the latest cluster labels."""
+        ids = set(cmap.cell_id.astype(str)) if len(cmap) else set()
+        lab = cell_labels(store, answered=False)
+        lc = latest_cluster_labels(store)
+        clus = {str(r.cluster): {"label": r.label, "status": r.status} for r in lc.itertuples()} if len(lc) else {}
+        return {"cells": {k: v for k, v in lab.items() if k in ids}, "clusters": clus}
+
     @app.get("/api/cell/{cell_id}/info")
     def cell_info(cell_id: str):
         c = need_slides().cell(cell_id)
@@ -425,6 +540,14 @@ def create_app(bundle_dir: str, db_path: str, taxonomy_path: str, accept_lower: 
             raise HTTPException(404, cell_id)
         lab = store.query("SELECT label, reviewer, ts FROM cell_label WHERE cell_id=? ORDER BY ts", (cell_id,))
         return {**c, "labels": lab}
+
+    @app.get("/api/cell/{cell_id}/where")
+    def cell_where(cell_id: str):
+        """Where a cell is, and nothing else (the held-out viewer is blind to cluster and scores)."""
+        c = need_slides().cell(cell_id)
+        if c is None:
+            raise HTTPException(404, cell_id)
+        return {k: c.get(k) for k in ("slide_uid", "cx", "cy", "slide_w", "slide_h", "mpp", "max_level", "tiles")}
 
     @app.get("/api/cell/{cell_id}/context.jpg")
     def cell_context(cell_id: str, fov: float = 150, px: int = 512):

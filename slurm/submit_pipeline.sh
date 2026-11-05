@@ -13,7 +13,8 @@
 #             RARE_JOB=<jobid> makes review-build also wait for a still-running rare job.
 #   review  : name -> review-build (resume after cluster + rare are done)
 #   atypia  : atypia probe(GPU) -> review-build (needs embed + cluster done; RARE_JOB as for relabel)
-#   slides  : review-slides only (slide-by-slide tables + thumbnails; every review-build above is followed by it)
+#   slides  : review-slides -> review-map (slide-by-slide tables + thumbnails; every review-build above is followed by it)
+#   map     : review-map only (UMAP for the review app's Map tab; needs review-slides done)
 #   all     : prep -> bench -> cluster  (SSL is submitted separately; it takes days)
 # Env: AFTER=<jobid[:jobid]> makes the phase's first job wait for those jobs; EMBED_CPUS/EMBED_MEM (8/48G) per
 #      embed task; BATCH_TIME (24:00:00); BATCH_MEM (default 64G) for
@@ -82,11 +83,13 @@ post() {  # everything after embedding; re-runnable on its own
   b=$(sub "${1:-}" --cpus-per-task=8 --mem="${BATCH_MEM:-64G}" --time=$BATCH_TIME -- batch)
   recluster "$b"
 }
-rbuild() {  # review-build -> review-slides (per-slide tables + thumbnails; must follow every rebuild)
+rbuild() {  # review-build -> review-slides (per-slide tables + thumbnails; must follow every rebuild) -> review-map
   local v
   v=$(sub "${1:-}" --cpus-per-task=16 --mem=$RV_MEM --time=6:00:00 -- review-build)
-  sub "$v" --cpus-per-task=8 --mem=32G --time=1:00:00 -- review-slides   # full cohort: ~6 min, 17 GB
+  s=$(sub "$v" --cpus-per-task=8 --mem=32G --time=1:00:00 -- review-slides)   # full cohort: ~6 min, 17 GB
+  mapjob "$s"
 }
+mapjob() { sub "${1:-}" --cpus-per-task=24 --mem=96G --time=4:00:00 -- review-map; }
 recluster() {  # cluster -> rare + name -> review-build on the existing batch-corrected embeddings
   local c r n a
   # short limits + modest memory let the backfill scheduler start these much sooner on the free account
@@ -130,7 +133,8 @@ case "$PHASE" in
   relabel) relabel "${AFTER:-}" ;;
   review)  review "${AFTER:-}" ;;
   atypia)  atypiaphase "${AFTER:-}" ;;
-  slides)  sub "${AFTER:-}" --cpus-per-task=8 --mem=$RV_MEM --time=3:00:00 -- review-slides ;;
+  slides)  s=$(sub "${AFTER:-}" --cpus-per-task=8 --mem=$RV_MEM --time=3:00:00 -- review-slides); mapjob "$s" ;;
+  map)     mapjob "${AFTER:-}" ;;
   all)     j=$(prep "${AFTER:-}"); j=$(bench "$j"); cluster "$j" ;;
   *) sed -n 2,20p "$0"; exit 1 ;;
 esac

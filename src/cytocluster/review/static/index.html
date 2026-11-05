@@ -93,7 +93,43 @@
   .empty h2 { color:var(--fg); margin-bottom:8px; }
   #toast { position:fixed; bottom:16px; left:50%; transform:translateX(-50%); background:#111827; color:#fff; padding:8px 14px; border-radius:8px; display:none; z-index:20; box-shadow:0 4px 16px rgba(0,0,0,.2); }
   #ctx { position:fixed; inset:0; background:rgba(17,24,39,.55); display:none; z-index:10; overflow:auto; }
-  #ctx .box { background:#fff; margin:4vh auto; max-width:1180px; padding:18px 22px; border-radius:12px; }
+  #ctx .box { background:#fff; margin:3vh auto; max-width:min(1500px, 96vw); padding:16px 20px; border-radius:12px; }
+  .vwrap { display:flex; gap:14px; align-items:flex-start; margin-top:12px; }
+  .crops { flex:0 0 160px; display:flex; flex-direction:column; gap:8px; }
+  .crops img { width:160px; height:160px; border-radius:8px; border:1px solid var(--line); background:#e5e7eb; display:block; }
+  .crops figure, .views.ho figure { margin:0; font-size:12px; color:var(--mut); }
+  .vcol { flex:1; min-width:0; display:flex; flex-direction:column; }
+  .vcol .osd { flex:none; width:100%; }
+  .osd { position:relative; flex:1; min-width:0; height:calc(94vh - 230px); min-height:340px; border-radius:10px; overflow:hidden; background:#1f2430; }
+  .osd .ovl { position:absolute; left:0; top:0; pointer-events:none; }
+  .osd .tip { position:absolute; pointer-events:none; background:rgba(17,24,39,.92); color:#fff; font-size:12px; padding:4px 8px; border-radius:6px; white-space:nowrap; display:none; z-index:5; }
+  .osdbar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px; font-size:12px; color:var(--mut); }
+  .hdrseg { margin-top:8px; display:flex; align-items:center; gap:6px; font-size:12px; color:var(--mut); }
+  .hdrseg .seg button { padding:3px 9px; }
+  #main.full { padding:0; overflow:hidden; }
+  #mapwrap { position:relative; width:100%; height:100%; background:#0b1020; overflow:hidden; cursor:crosshair; user-select:none; }
+  #mapwrap canvas { position:absolute; left:0; top:0; }
+  #mapwrap.drag { cursor:grabbing; }
+  .mtools { position:absolute; right:14px; top:12px; display:flex; gap:6px; z-index:3; }
+  .mtools button { background:rgba(255,255,255,.08); color:#e5e7eb; border-color:rgba(255,255,255,.14); }
+  .mtools button:hover { background:rgba(255,255,255,.16); }
+  .mhead { position:absolute; left:16px; top:12px; color:#e5e7eb; z-index:3; pointer-events:none; text-shadow:0 1px 3px #000; background:rgba(11,16,32,.72); padding:6px 10px; border-radius:8px; }
+  .mhead h2 { font-size:17px; color:#fff; } .mhead .sub { color:#9ca3af; font-size:12px; }
+  .mhint { position:absolute; left:16px; bottom:12px; color:#9ca3af; font-size:12px; z-index:3; pointer-events:none; background:rgba(11,16,32,.72); padding:4px 8px; border-radius:6px; }
+  #mcard { position:absolute; z-index:4; width:440px; background:#fff; border-radius:12px; box-shadow:0 10px 40px rgba(0,0,0,.45); padding:12px 14px; display:none; pointer-events:none; font-size:12.5px; }
+  #mcard.pin { pointer-events:auto; outline:2px solid #22d3ee; }
+  #mcard .ims { display:flex; gap:6px; margin-bottom:8px; }
+  #mcard .ims figure { margin:0; font-size:11px; color:var(--mut); text-align:center; }
+  #mcard .ims img { width:132px; height:132px; border-radius:7px; background:#e5e7eb; display:block; object-fit:cover; }
+  #mcard .kv { display:grid; grid-template-columns:auto 1fr; gap:2px 10px; margin-top:6px; }
+  #mcard .kv span:nth-child(odd) { color:var(--mut); }
+  #mcard .bar2 { height:5px; border-radius:3px; background:#e5e7eb; position:relative; display:inline-block; width:70px; vertical-align:1px; margin-left:6px; }
+  #mcard .bar2 i { position:absolute; left:0; top:0; bottom:0; border-radius:3px; }
+  .lg { display:flex; align-items:center; gap:8px; padding:4px 14px; cursor:pointer; font-size:12.5px; border-left:3px solid transparent; }
+  .lg:hover { background:#f9fafb; } .lg.on { background:var(--accbg); border-left-color:var(--acc); }
+  .lg .sw { width:11px; height:11px; border-radius:50%; flex:0 0 11px; }
+  .lg .nm { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .grad { height:10px; border-radius:5px; margin:6px 14px 2px; }
   #ctx .views { display:flex; gap:12px; flex-wrap:wrap; align-items:flex-start; margin-top:12px; }
   #ctx .views img { width:360px; max-width:100%; border-radius:8px; border:1px solid var(--line); background:#e5e7eb; display:block; }
   #ctx .views figure { margin:0; font-size:12px; color:var(--mut); }
@@ -116,12 +152,15 @@
   <header>
     <div class="row"><span class="brand">CytoCluster</span><span class="sp"></span>
       <input id="who" placeholder="your initials" title="Reviewer initials — saved with every label"></div>
+    <div class="hdrseg" title="How cell images are shown everywhere: the whole crop, only the cell (its detected outline, grown 1 µm), or only the cell scaled up to fill the image">Cells
+      <span class="seg" id="vseg"><button data-v="" onclick="setView('')">Crop</button><button data-v="cell" onclick="setView('cell')">Cell only</button><button data-v="fit" onclick="setView('fit')">Cell, zoomed</button></span></div>
     <nav class="tabs">
       <button id="t-slides" onclick="tab('slides')" title="review one slide at a time">Slides</button>
       <button id="t-clusters" onclick="tab('clusters')" title="label whole clusters (broad L1 or fine L2)">Clusters</button>
       <button id="t-rare" onclick="tab('rare')" title="unsupervised outliers + top atypia-probe cells per slide">Candidates</button>
       <button id="t-al" onclick="tab('al')" title="active learning: the cells whose labels would teach the model most">Label next</button>
       <button id="t-heldout" onclick="tab('heldout')" title="blind labels on random cells, used only to measure accuracy">Held-out</button>
+      <button id="t-map" onclick="tab('map')" title="a 2-D map (UMAP) of the clustering — hover any dot to see the cell">Map</button>
     </nav>
   </header>
   <div id="list"></div>
@@ -129,6 +168,9 @@
 </div>
 <div id="main"></div>
 <div id="toast"></div>
+<script src="/vendor/openseadragon.min.js"></script>
+<script src="/js/viewer.js"></script>
+<script src="/js/map.js"></script>
 <div id="ctx" onclick="if(event.target.id==='ctx') closeCtx()"><div class="box" id="ctxbox"></div></div>
 <script>
 let level = 'slides', taxonomy = [], current = null, batch = [], off = new Set();
@@ -142,7 +184,14 @@ const post = (u, body) => api(u, {method:'POST', body:JSON.stringify(body)});
 let toastT = null;
 const toast = m => { const t=$('#toast'); t.textContent=m; t.style.display='block'; clearTimeout(toastT); toastT = setTimeout(()=>t.style.display='none', 2500); };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const img = (id, cls='') => `<img src="/img/${encodeURIComponent(id)}.jpg" data-id="${esc(id)}" class="${cls}" loading="lazy" title="${esc(id)} — double-click for context">`;
+let cellView = localStorage.getItem('cellView') || '';
+const isrc = (id, v=cellView) => `/img/${encodeURIComponent(id)}.jpg${v?'?view='+v:''}`;
+const img = (id, cls='') => `<img src="${isrc(id)}" data-id="${esc(id)}" class="${cls}" loading="lazy" title="${esc(id)} — double-click for context">`;
+function setView(v){
+  cellView = v; localStorage.setItem('cellView', v);
+  document.querySelectorAll('#vseg button').forEach(b => b.classList.toggle('on', b.dataset.v===v));
+  document.querySelectorAll('img[data-id]:not([data-fixed]), img[data-cell]').forEach(i => { i.src = isrc(i.dataset.id || i.dataset.cell); });
+}
 const fmtN = v => v==null ? '' : (+v).toLocaleString();
 const fmtS = v => v==null ? '' : v>=1e6 ? (v/1e6).toFixed(1)+'M' : v>=1e4 ? (v/1e3).toFixed(0)+'k' : v>=1e3 ? (v/1e3).toFixed(1)+'k' : String(v);
 const pct = v => v==null ? '' : (v*100).toFixed(0)+'%';
@@ -184,14 +233,14 @@ async function pickClass(s){
 }
 
 // ---- tabs
-const TABS = ['slides','clusters','rare','al','heldout'];
+const TABS = ['slides','clusters','rare','al','heldout','map'];
 const loading = (list=true) => { $('#main').innerHTML = '<div class="empty"><p>Loading…</p></div>'; if (list) $('#list').innerHTML = ''; };
-const setTab = t => { for (const x of TABS) $('#t-'+x).classList.toggle('on', x===t); };
+const setTab = t => { if (t!=='heldout' && typeof hoV!=='undefined' && hoV) { hoV.destroy(); hoV = null; } for (const x of TABS) $('#t-'+x).classList.toggle('on', x===t); $('#main').classList.toggle('full', t==='map'); };
 function tab(t){
   if (t==='clusters') { setLevel(localStorage.getItem('clusterLevel') || 'l1');
     if (current && (current.includes('.') ? 'l2' : 'l1')===level) openCluster(current);
     else $('#main').innerHTML = `<div class="empty"><h2>Clusters</h2><p>Pick a cluster on the left. Look at its typical, boundary and outlier cells, propose a label, then confirm it with a purity check. <b>Double-click any cell</b> to see it in its slide.</p></div>`; }
-  else if (t==='rare') showRare(); else if (t==='al') showAL(''); else if (t==='heldout') showHeldout(); else showSlides();
+  else if (t==='map') showMap(); else if (t==='rare') showRare(); else if (t==='al') showAL(''); else if (t==='heldout') showHeldout(); else showSlides();
 }
 function setLevel(l){ level=l; localStorage.setItem('clusterLevel', l); setTab('clusters'); loadList(); }
 
@@ -256,7 +305,8 @@ async function openCluster(id){
       <button onclick="setLabel('mixed')" title="the cluster mixes several cell types">Mixed → split</button>
       <button onclick="setLabel('junk')" title="the cluster is debris, artifact or out-of-focus material">Debris/artifact</button>
       <button class="ghost" onclick="setLabel('skip')">Skip</button>
-      <input id="note" placeholder="note (optional)" size="18"></div>
+      <input id="note" placeholder="note (optional)" size="18"><span class="sp"></span>
+      <button class="ghost" onclick="showMap({by:'${lv}', key:'${esc(id)}'})" title="highlight this cluster on the 2-D map">Show on map</button></div>
     <h3>Typical</h3><div class="grid">${ex('typical')}</div>
     <h3>Boundary <span class="mut">— closest to other clusters</span></h3><div class="grid">${ex('boundary')}</div>
     <h3>Outliers</h3><div class="grid">${ex('outlier')}</div>
@@ -369,7 +419,7 @@ async function alAgree(){
 }
 
 // ---- held-out: blind labels on uniformly random cells (never shown with cluster, score or model output)
-let ho = null, hoAt = 0;
+let ho = null, hoAt = 0, hoV = null;
 async function showHeldout(at){
   if (level!=='heldout') loading(); level='heldout'; setTab('heldout');
   try { ho = await api('/api/heldout'); } catch(e) { $('#list').innerHTML = ''; $('#main').innerHTML = `<div class="empty"><p>${esc(e.message)}</p></div>`; return; }
@@ -380,17 +430,26 @@ async function showHeldout(at){
     <div class="ho-dots">${ho.cells.map((c,i) => `<span class="${c.label?'d':''}${i===hoAt?' at':''}" title="${i+1}${c.label?' · '+esc(nm(c.label)):''}" onclick="showHeldout(${i})"></span>`).join('')}</div>`;
   const c = ho.cells[hoAt], id = encodeURIComponent(c.cell_id), ctx = f => `/api/cell/${id}/context.jpg?fov=${f}`;
   const hide = `onerror="this.parentElement.style.display='none'"`;
+  if (hoV) { hoV.destroy(); hoV = null; }
   $('#main').scrollTop = 0; $('#main').innerHTML = `<div class="ph"><h2>Held-out · ${hoAt+1} / ${ho.total}</h2>
       <div class="sub">Label what you see. No cluster, score or model output is shown for these cells.${ho.done===ho.total?' <b>All done — thank you.</b>':''}</div></div>
-    <div class="views ho">
-      <figure><img src="/img/${id}.jpg" ${hide}><figcaption>cell</figcaption></figure>
-      <figure><img src="${ctx(150)}" ${hide}><figcaption>150 µm (ring = cell)</figcaption></figure>
-      <figure><img src="${ctx(600)}" ${hide}><figcaption>600 µm</figcaption></figure></div>
+    <div class="vwrap" id="hov"><div class="crops"><figure><img src="${isrc(c.cell_id)}" data-cell="${esc(c.cell_id)}" ${hide}><figcaption>cell (switch Crop / Cell only at the top left)</figcaption></figure></div>
+      <div class="osd" id="hoosd"><p class="mut" style="color:#9ca3af; padding:14px">loading slide…</p></div></div>
+    <div class="osdbar" id="hobar"></div>
     <div class="row" style="margin-top:16px">${classSel('holab', c.label || undefined)}<button class="primary" onclick="hoSave()" title="Enter">Save → next</button>
       <button onclick="hoSave('unsure')">Unsure</button><span class="sp"></span>
       <button class="ghost" onclick="showHeldout(hoAt-1)" ${hoAt?'':'disabled'} title="←">← Back</button><button class="ghost" onclick="showHeldout(hoAt+1)" ${hoAt<ho.total-1?'':'disabled'} title="→">Next →</button></div>
     ${c.label?`<div class="mut small" style="margin-top:8px">your label: <b>${esc(nm(c.label))}</b> — saving again replaces it</div>`:''}`;
   if (!c.label) { const s = $('#holab'); s.insertAdjacentHTML('afterbegin', '<option value="" disabled>choose a class…</option>'); s.value = ''; }
+  const w = await api(`/api/cell/${id}/where`).catch(() => null), el = $('#hoosd');
+  if (!el || ho.cells[hoAt].cell_id !== c.cell_id) return;
+  if (!w || !w.tiles || typeof OpenSeadragon === 'undefined') {   // no WSI access: still images
+    $('#hov').outerHTML = `<div class="views ho"><figure><img src="${isrc(c.cell_id)}" data-cell="${esc(c.cell_id)}" ${hide}><figcaption>cell</figcaption></figure>
+      <figure><img src="${ctx(150)}" ${hide}><figcaption>150 µm (ring = cell)</figcaption></figure><figure><img src="${ctx(600)}" ${hide}><figcaption>600 µm</figcaption></figure></div>`;
+    $('#hobar').remove(); return;
+  }
+  el.innerHTML = ''; hoV = new CellViewer(el, w, {blind: true, focus: c.cell_id, fovUm: 150});
+  osdBar('#hobar', hoV, 'the cell to label is outlined in cyan');
 }
 async function hoSave(l){
   l = l || $('#holab').value; if (!l || l==='__new') return toast('choose a class first');
@@ -399,7 +458,7 @@ async function hoSave(l){
   showHeldout(next >= 0 ? next : Math.min(hoAt+1, ho.total-1));
 }
 document.addEventListener('keydown', e => {
-  if (level!=='heldout' || $('#ctx').style.display==='block' || ['INPUT','TEXTAREA'].includes(e.target.tagName)) return;
+  if (level!=='heldout' || $('#ctx').style.display==='block' || ['INPUT','TEXTAREA'].includes(e.target.tagName) || e.target.closest('.osd')) return;
   const arrows = e.target.tagName!=='SELECT';
   if (arrows && e.key==='ArrowLeft' && hoAt>0) showHeldout(hoAt-1);
   else if (arrows && e.key==='ArrowRight' && ho && hoAt<ho.total-1) showHeldout(hoAt+1);
@@ -444,7 +503,8 @@ async function openSlide(uid){
     <div class="ph"><h2>${esc(uid)}${last?`<span class="pill accepted" title="by ${esc(last.reviewer)}">${esc(last.impression||last.status)}</span>`:''}</h2>
       <div class="sub">${fmtN(s.n_cells)} cells · ${s.n_l2} clusters · ${mm(s.width)} × ${mm(s.height)} mm${last?` · reviewed by ${esc(last.reviewer)}`:''}</div></div>
     <div class="bar row">${classSel('slab')}<button class="primary" onclick="slideApply()">Label selected cells</button>
-      <button onclick="slideApply('debris_artifact')">Artifact</button><span class="mut small" id="nsel"></span></div>
+      <button onclick="slideApply('debris_artifact')">Artifact</button><span class="mut small" id="nsel"></span><span class="sp"></span>
+      <button class="ghost" onclick="showMap({by:'slide', key:'${esc(uid)}'})" title="highlight this slide's cells on the 2-D map">Show on map</button></div>
     <div class="cols" style="margin-top:16px">
       <div><div class="thumbwrap" id="tw"><img id="thumb" src="/api/slide/${encodeURIComponent(uid)}/thumb.jpg" onload="drawDots()" onerror="this.alt='no thumbnail'"><canvas id="dots"></canvas></div>
         <div class="row" style="margin-top:8px"><span class="seg"><button id="d-cand" onclick="slideDots('candidates')">Candidates</button><button id="d-all" onclick="slideDots('')" title="show all cells (sample)">All cells</button></span><span class="mut small" id="dotlab"></span></div></div>
@@ -502,33 +562,65 @@ async function slideReviewed(){
 // ---- cell in its slide (double-click any cell image)
 document.addEventListener('dblclick', e => { const i = e.target.closest('img[data-id]'); if (i) { e.preventDefault(); openCtx(i.dataset.id); } });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeCtx(); });
-function closeCtx(){ $('#ctx').style.display = 'none'; }
-async function openCtx(id){
-  const box = $('#ctxbox'); $('#ctx').style.display = 'block';
-  box.innerHTML = `<p class="mut">loading ${esc(id)}…</p>`;
-  const c = await api(`/api/cell/${encodeURIComponent(id)}/info`).catch(e => ({error: e.message}));
-  if (c.error) { box.innerHTML = `<p class="mut">No slide context for ${esc(id)}: ${esc(c.error)}</p><button onclick="closeCtx()">Close</button>`; return; }
-  const ctx = f => `/api/cell/${encodeURIComponent(id)}/context.jpg?fov=${f}`;
-  const labs = (c.labels||[]).map(l => `${esc(nm(l.label))} (${esc(l.reviewer)})`).join(', ');
-  box.innerHTML = `<div class="row"><h2 style="font-size:17px">${esc(id)}</h2><span class="sp"></span><button class="ghost" onclick="closeCtx()" title="Esc">Close ✕</button></div>
-    <div class="sub">slide <b>${esc(c.slide_uid)}</b> · cluster ${esc(c.l1)} / <b>${esc(c.l2)}</b>${c.area_um2!=null?` · ${(+c.area_um2).toFixed(0)} µm²`:''}${c.atypia_score!=null?` · atypia ${(+c.atypia_score).toFixed(2)}`:''}${c.rare_score!=null?` · outlier ${(+c.rare_score).toFixed(2)}`:''}${labs?` · labelled: ${labs}`:''}</div>
-    <div class="views">
-      <figure><img src="/img/${encodeURIComponent(id)}.jpg" style="width:180px"><figcaption>crop the model saw</figcaption></figure>
-      <figure><img src="${ctx(150)}"><figcaption>150 µm around the cell (ring = cell)</figcaption></figure>
-      <figure><img src="${ctx(600)}"><figcaption>600 µm neighbourhood</figcaption></figure>
-      <figure><div class="thumbwrap"><img id="cthumb" src="/api/slide/${encodeURIComponent(c.slide_uid)}/thumb.jpg" style="width:260px" onload="ctxMark(${c.x},${c.y})"><canvas id="cdots"></canvas></div><figcaption>position on the slide</figcaption></figure>
-    </div>
-    <div class="row" style="margin-top:14px">${classSel('clab')}<button class="primary" onclick="ctxLabel('${esc(id)}')">Label this cell</button><span class="sp"></span>
-      <button class="ghost" onclick="closeCtx(); openSlide('${esc(c.slide_uid)}')">Open this slide</button>
-      <button class="ghost" onclick="closeCtx(); openCluster('${esc(c.l2)}')">Open cluster ${esc(c.l2)}</button></div>`;
+let ctxV = null, ctxId = null, clusterInfo = null;
+async function loadClusterInfo(){
+  if (clusterInfo) return clusterInfo;
+  const [a, b] = await Promise.all([api('/api/clusters?level=l1'), api('/api/clusters?level=l2')].map(p => p.catch(() => [])));
+  clusterInfo = Object.fromEntries([...a, ...b].map(c => [String(c.cluster), c]));
+  setL1Order(a.map(c => c.cluster)); return clusterInfo;
 }
-function ctxMark(x, y){
-  const im = $('#cthumb'), cv = $('#cdots'); if (!im || !cv) return;
-  cv.width = im.clientWidth; cv.height = im.clientHeight; const g = cv.getContext('2d');
-  g.strokeStyle = '#dc2626'; g.lineWidth = 2; g.beginPath(); g.arc(x*cv.width, y*cv.height, 7, 0, 7); g.stroke();
+const clusterName = id => { const c = clusterInfo && clusterInfo[id]; if (!c) return '';
+  return c.label && !['skip'].includes(c.label) ? `${nm(c.label)}${c.status==='accepted'?' ✓':''}` : c.name1 ? `${nm(c.name1)}?` : ''; };
+function closeCtx(){ $('#ctx').style.display = 'none'; if (ctxV) { ctxV.destroy(); ctxV = null; } }
+function osdBar(sel, v, note){
+  const modes = [['off','Off'],['cell','This cell'],['all','All cells']];
+  $(sel).innerHTML = `Outlines <span class="seg">${modes.map(([k,t]) => `<button data-m="${k}" class="${v.mode===k?'on':''}">${t}</button>`).join('')}</span>
+    <button title="zoom out" data-z="0.5">−</button><button title="zoom in" data-z="2">+</button><button data-r="1" title="back to the cell">Recentre</button>
+    <span id="${sel.slice(1)}-fov"></span><span class="sp"></span><span>scroll to zoom · drag to pan${v.opts.blind?'':' · click a cell to inspect it'}${note?' · '+note:''}</span>`;
+  const bar = $(sel);
+  bar.querySelectorAll('[data-m]').forEach(b => b.onclick = () => { v.setMode(b.dataset.m); bar.querySelectorAll('[data-m]').forEach(x => x.classList.toggle('on', x===b)); });
+  bar.querySelectorAll('[data-z]').forEach(b => b.onclick = () => v.zoomBy(+b.dataset.z));
+  bar.querySelector('[data-r]').onclick = () => v.recentre();
+  v.onChange = () => { const e = $(sel+'-fov'); if (e) { const u = v.viewUm(); e.textContent = `view ${u>=1000?(u/1000).toFixed(1)+' mm':Math.round(u)+' µm'} wide${v.mode==='all'&&u>700?' (zoom in for all outlines)':''}`; } };
+}
+function ctxFill(id, c){
+  ctxId = id;
+  const labs = (c.labels||[]).map(l => `${esc(nm(l.label))} (${esc(l.reviewer)})`).join(', '), cn = clusterName(c.l2);
+  $('#ctxid').textContent = id;
+  $('#ctxsub').innerHTML = `slide <b>${esc(c.slide_uid)}</b> · cluster ${esc(c.l1)} › <b>${esc(c.l2)}</b>${cn?` (${esc(cn)})`:''}${c.area_um2!=null?` · ${(+c.area_um2).toFixed(0)} µm²`:''}${c.atypia_score!=null?` · atypia ${(+c.atypia_score).toFixed(2)}`:''}${c.rare_score!=null?` · outlier ${(+c.rare_score).toFixed(2)}`:''}${labs?` · labelled: ${labs}`:''}`;
+  const e = encodeURIComponent(id);
+  $('#ctxcrops').innerHTML = `<figure><img data-fixed src="/img/${e}.jpg"><figcaption>crop the model saw (96 µm)</figcaption></figure>
+    <figure><img data-fixed src="/img/${e}.jpg?view=cell"><figcaption>cell only (detected outline)</figcaption></figure>
+    <figure><img data-fixed src="/img/${e}.jpg?view=fit"><figcaption>cell only, zoomed</figcaption></figure>`;
+  $('#ctxact').innerHTML = `${classSel('clab')}<button class="primary" onclick="ctxLabel('${esc(id)}')">Label this cell</button><span class="sp"></span>
+      <button class="ghost" onclick="closeCtx(); showMap({cell:'${esc(id)}'})">Show on map</button>
+      <button class="ghost" onclick="closeCtx(); openSlide('${esc(c.slide_uid)}')">Open this slide</button>
+      <button class="ghost" onclick="closeCtx(); openCluster('${esc(c.l2)}')">Open cluster ${esc(c.l2)}</button>`;
+}
+async function ctxFocus(id){
+  const c = await api(`/api/cell/${encodeURIComponent(id)}/info`).catch(() => null); if (!c) return toast('no information for ' + id);
+  if (!ctxV || c.slide_uid !== ctxV.info.slide_uid) return openCtx(id);
+  ctxFill(id, c); ctxV.setFocus({id, cx: c.cx, cy: c.cy});
+}
+async function openCtx(id){
+  const box = $('#ctxbox'); $('#ctx').style.display = 'block'; if (ctxV) { ctxV.destroy(); ctxV = null; }
+  box.innerHTML = `<p class="mut">loading ${esc(id)}…</p>`;
+  const [c] = await Promise.all([api(`/api/cell/${encodeURIComponent(id)}/info`).catch(e => ({error: e.message})), loadClusterInfo()]);
+  if (c.error) { box.innerHTML = `<p class="mut">No slide context for ${esc(id)}: ${esc(c.error)}</p><button onclick="closeCtx()">Close</button>`; return; }
+  const live = c.tiles && typeof OpenSeadragon !== 'undefined', ctx = f => `/api/cell/${encodeURIComponent(id)}/context.jpg?fov=${f}`;
+  box.innerHTML = `<div class="row"><h2 style="font-size:17px" id="ctxid"></h2><span class="sp"></span><button class="ghost" onclick="closeCtx()" title="Esc">Close ✕</button></div>
+    <div class="sub" id="ctxsub"></div>
+    <div class="vwrap"><div class="crops" id="ctxcrops"></div>
+      <div class="vcol">${live ? '<div class="osd" id="osd"></div><div class="osdbar" id="ctxbar"></div>' : `<div class="views" style="margin-top:0"><figure><img data-fixed src="${ctx(150)}"><figcaption>150 µm around the cell (ring = cell)</figcaption></figure><figure><img data-fixed src="${ctx(600)}"><figcaption>600 µm neighbourhood</figcaption></figure></div>`}
+      <div class="row" style="margin-top:10px" id="ctxact"></div></div></div>`;
+  ctxFill(id, c);
+  if (!live) return;
+  ctxV = new CellViewer($('#osd'), c, {focus: id, fovUm: 150, onPick: ctxFocus,
+    describe: p => { const cn = clusterName(p.l2); return `<b>${esc(p.l1??'')} › ${esc(p.l2??'')}</b>${cn?' · '+esc(cn):''}${p.id===ctxId?' · this cell':' · click to inspect'}`; }});
+  osdBar('#ctxbar', ctxV);
 }
 async function ctxLabel(id){ const l = $('#clab').value; if (l==='__new') return; await labelCells([id], l, 'context'); toast(`labelled ${id} as ${nm(l)}`); closeCtx(); }
-loadTaxonomy().then(showSlides); progress(); propStatus();
+setView(cellView); loadTaxonomy().then(showSlides); progress(); propStatus();
 </script>
 </body>
 </html>

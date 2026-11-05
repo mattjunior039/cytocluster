@@ -190,6 +190,13 @@ review:
     min_lum_p95: 100          # drop outliers whose crop has no bright glass (95th pct grey < 100: vignetting/dark tiles)
     diversity_groups: 200     # outliers taken round-robin over 200 k-means groups of the embedding (0 = rank order)
     io_workers: 8             # threads reading crops for the brightness check
+  map:                        # Map tab (review-map): UMAP of the batch-corrected embeddings
+    n_random: 150000          # slide-balanced random cells added to the bundle's non-held-out cells
+    min_per_l2: 300           # every L2 cluster gets at least this many points
+    n_neighbors: 30
+    min_dist: 0.1
+    seed: null                # null = parallel UMAP (not bit-reproducible); an int makes it deterministic but slow
+  mask_dilate_um: 1.0         # "cell only" crops: the detection polygon grown by this much so the membrane stays in
 
 active:                       # "Label next" queue in the review app (src/cytocluster/review/active.py)
   pool_size: 200000           # cells the queue chooses from: every shown cell + half L2-stratified + half random

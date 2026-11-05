@@ -8,7 +8,8 @@
 * ``slides/<uid>.jpg``    slide thumbnail (``thumb_px`` on the long side)
 
 ``SlideReader`` serves these to the app and, because review runs on the cluster, reads any cell's crop from the
-full crop store and renders whole-slide context around a cell straight from the WSI.
+full crop store, renders whole-slide context around a cell straight from the WSI, serves the WSI as Deep Zoom tiles
+for the pan/zoom viewer and returns the detection polygons of the cells in view.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import math
 import threading
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -108,19 +110,23 @@ class SlideReader:
     """Lazy per-slide access for the review app (small LRU caches; thread-safe)."""
 
     def __init__(self, bundle_dir: str | Path, crops_dir: str | Path | None, manifest_path: str | Path | None,
-                 cache: int = 6):
+                 cache: int = 6, detect_dir: str | Path | None = None, tile_cache: int = 3000):
         b = Path(bundle_dir)
         self.dir = b / "slides"
         self.slides = pd.read_parquet(b / "slides.parquet").set_index("slide_uid", drop=False)
         self.comp = pd.read_parquet(b / "slide_comp.parquet")
         self.meta = json.loads((b / "slides.json").read_text()) if (b / "slides.json").exists() else {}
         self.crops_dir = Path(crops_dir) if crops_dir else None
+        self.detect_dir = Path(detect_dir) if detect_dir else None
         man = pd.read_parquet(manifest_path) if manifest_path and Path(manifest_path).exists() else pd.DataFrame()
         self.paths = dict(zip(man.slide_uid, man.path)) if len(man) else {}
         self.cache = cache
         self._cells: OrderedDict = OrderedDict()
         self._crops: OrderedDict = OrderedDict()
         self._wsi: OrderedDict = OrderedDict()
+        self._det: OrderedDict = OrderedDict()
+        self._tiles: OrderedDict = OrderedDict()
+        self.tile_cache = tile_cache
         self._lock = threading.RLock()
 
     def uid_of(self, cell_id: str) -> str | None:
@@ -164,7 +170,9 @@ class SlideReader:
             return None
         r = d.loc[cell_id].to_dict()
         s = self.slides.loc[uid]
-        r.update(slide_uid=uid, x=float(r.get("cx", np.nan)) / s.width, y=float(r.get("cy", np.nan)) / s.height)
+        r.update(slide_uid=uid, x=float(r.get("cx", np.nan)) / s.width, y=float(r.get("cy", np.nan)) / s.height,
+                 slide_w=int(s.width), slide_h=int(s.height), mpp=float(s.mpp),
+                 max_level=self.max_level(int(s.width), int(s.height)), tiles=uid in self.paths)
         return {k: (None if isinstance(v, float) and v != v else v) for k, v in r.items()}
 
     def context(self, cell_id: str, fov_um: float = 150, px: int = 512) -> bytes | None:
@@ -174,7 +182,7 @@ class SlideReader:
             return None
         uid = c["slide_uid"]
         with self._lock:
-            wsi = self._lru(self._wsi, uid, lambda: slide_io.open_slide(self.paths[uid]))
+            wsi = self._slide(uid)
             fov0 = fov_um / wsi.mpp
             img = wsi.read_region_mpp(c["cx"] - fov0 / 2, c["cy"] - fov0 / 2, fov_um, fov_um, fov_um / px)
         im = Image.fromarray(img).convert("RGB")
@@ -190,6 +198,96 @@ class SlideReader:
         buf = io.BytesIO()
         im.save(buf, format="JPEG", quality=88)
         return buf.getvalue()
+
+    def _slide(self, uid: str):
+        return self._lru(self._wsi, uid, lambda: slide_io.open_slide(self.paths[uid]))
+
+    @staticmethod
+    def max_level(width: int, height: int) -> int:
+        """Deep Zoom pyramid: level ``max_level`` is level-0 resolution, each level below halves it."""
+        return int(math.ceil(math.log2(max(width, height, 1))))
+
+    def tile(self, uid: str, level: int, col: int, row: int, size: int = 512, quality: int = 85) -> bytes | None:
+        """One ``size`` px Deep Zoom tile of the WSI (None outside the slide). Cached; reads run in parallel
+        (OpenSlide handles are thread-safe)."""
+        if uid not in self.paths or uid not in self.slides.index:
+            return None
+        key = (uid, level, col, row, size)
+        with self._lock:
+            if key in self._tiles:
+                self._tiles.move_to_end(key)
+                return self._tiles[key]
+        s = self.slides.loc[uid]
+        W, H = int(s.width), int(s.height)
+        top = self.max_level(W, H)
+        if not 0 <= level <= top or col < 0 or row < 0:
+            return None
+        f = 2.0 ** (top - level)                          # level-0 px per tile px
+        x0, y0 = col * size * f, row * size * f
+        if x0 >= W or y0 >= H:
+            return None
+        w0, h0 = min(size * f, W - x0), min(size * f, H - y0)
+        ow, oh = max(1, int(math.ceil(w0 / f))), max(1, int(math.ceil(h0 / f)))
+        with self._lock:
+            wsi = self._slide(uid)
+        lv = wsi.best_level(f)
+        ds = wsi.level_downsamples[lv]
+        img = wsi.read_level0(int(x0), int(y0), max(1, int(round(w0 / ds))), max(1, int(round(h0 / ds))), lv)
+        im = Image.fromarray(img).convert("RGB")
+        if im.size != (ow, oh):
+            im = im.resize((ow, oh), Image.BILINEAR)
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=quality)
+        data = buf.getvalue()
+        with self._lock:
+            self._tiles[key] = data
+            while len(self._tiles) > self.tile_cache:
+                self._tiles.popitem(last=False)
+        return data
+
+    def detections(self, uid: str) -> pd.DataFrame | None:
+        """Detection table of a slide (boxes + level-0 polygon WKT), cached for a few slides."""
+        if self.detect_dir is None or not (self.detect_dir / f"{uid}.parquet").exists():
+            return None
+        return self._lru(self._det, uid, lambda: pd.read_parquet(
+            self.detect_dir / f"{uid}.parquet", columns=["cell_id", "x0", "y0", "x1", "y1", "wkt"]))
+
+    def polygons(self, uid: str, x0: float, y0: float, x1: float, y1: float, tol: float = 1.0, limit: int = 4000,
+                 cell_id: str | None = None, blind: bool = False) -> list[dict] | None:
+        """Detected cells whose box meets the level-0 rectangle (or just ``cell_id``): id, L1/L2 (unless ``blind``)
+        and the polygon simplified to ``tol`` level-0 px, as a flat [x, y, x, y, ...] list. Closest to the
+        rectangle's centre first when there are more than ``limit``."""
+        import shapely
+
+        d = self.detections(uid)
+        if d is None:
+            return None
+        if cell_id is not None:
+            d = d[d.cell_id == cell_id]
+        else:
+            d = d[(d.x1 >= x0) & (d.x0 <= x1) & (d.y1 >= y0) & (d.y0 <= y1)]
+            if len(d) > limit:
+                cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+                r = ((d.x0 + d.x1) / 2 - cx) ** 2 + ((d.y0 + d.y1) / 2 - cy) ** 2
+                d = d.loc[r.nsmallest(limit).index]
+        d = d[d.wkt.notna()]
+        if not len(d):
+            return []
+        g = shapely.simplify(shapely.from_wkt(d.wkt.to_numpy()), max(0.0, float(tol)))
+        g = np.array([x.geoms[int(np.argmax([p.area for p in x.geoms]))] if x.geom_type == "MultiPolygon" else x for x in g])
+        xy, gi = shapely.get_coordinates(shapely.get_exterior_ring(g), return_index=True)
+        uniq, starts = np.unique(gi, return_index=True)    # empty geometries contribute no coordinates
+        rings = dict(zip(uniq.tolist(), np.split(np.round(xy).astype(np.int64), starts[1:])))
+        cl = None if blind else self.cells(uid)
+        out = []
+        for i, cid in enumerate(d.cell_id):
+            if i not in rings:
+                continue
+            r = {"id": cid, "p": rings[i].ravel().tolist()}
+            if cl is not None and cid in cl.index:
+                r["l1"], r["l2"] = str(cl.at[cid, "l1"]), str(cl.at[cid, "l2"])
+            out.append(r)
+        return out
 
     def thumb(self, uid: str) -> Path | None:
         p = self.dir / f"{uid}.jpg"
