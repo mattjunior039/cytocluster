@@ -1,0 +1,234 @@
+# CytoCluster default configuration.
+# Override any key on the CLI:  cytocluster <cmd> -o cluster.l1_k=48 -o run.tag=dev
+# `${paths.root}` is $CYTOCLUSTER_ROOT, or the folder that holds this repository.
+
+run:
+  tag: dev                    # namespace for all outputs of a run
+  variant: null               # optional: atypia/cluster/rare/naming/review outputs go to outputs/<tag>/variants/<variant>/
+  seed: 0
+  device: auto                # auto | cuda | mps | cpu
+  num_workers: 8
+
+paths:
+  root: auto                  # $CYTOCLUSTER_ROOT or the parent of the repository; or set explicitly
+  project: ${paths.root}/cytocluster
+  outputs: ${paths.project}/outputs/${run.tag}
+  slide_dirs:                 # scanned (non-recursively into symlinks) for *.svs
+    - ${paths.root}/data/slides
+  slide_exclude_globs:
+    - "*/duplicates/*"        # folders to skip
+  pseudonym_key: ${paths.project}/secure/slide_pseudonyms.csv   # slide_name <-> slide_uid (never commit)
+  slide_status: null           # optional CSV slide_name,status (positive/negative/unknown); use confirmed diagnoses only
+  geojson_dirs:
+    - ${paths.root}/data/annotations
+  gt_mask_geojson_dirs:
+    - ${paths.root}/data/detector_ground_truth
+  public_pngs: ${paths.root}/data/labelled_crops            # RIVA, SIPaKMeD, Herlev and local crops, as PNG
+  models: ${paths.project}/models
+  cytofm_weights: ${paths.models}/cytofm/cytofm_weights.pth
+  yolo_weights: ${paths.models}/yolo/best.pt
+
+slides:
+  limit: null                 # process only the first N slides (dev)
+  include: null               # optional list of slide_uids
+
+qc:
+  thumb_mpp: 16.0             # resolution of the tissue/cellularity thumbnail
+  tile_um: 256.0              # QC + detection tile size in microns (1024 px at 0.25 mpp)
+  min_foreground_frac: 0.05
+  focus_min: 15.0             # variance-of-Laplacian threshold (on 1 µm/px tile preview); below = blurry
+
+detect:
+  # yolo | cellpose | ensemble. A YOLO trained on squamous cells alone can miss small or crowded cells and
+  # inflammatory cells, which clustering and rare-cell discovery need; the ensemble covers both.
+  backend: ensemble
+  target_mpp: 0.25            # 40x
+  tile_px: 1024
+  min_tile_fg: 0.0            # any stained thumbnail pixel keeps a tile (don't lose isolated cells)
+  overlap_px: 256             # >= largest single-cell diameter (superficial squames ~60 µm = 240 px)
+  batch_size: 8
+  yolo:
+    conf: 0.15
+    iou: 0.5
+    imgsz: 1024
+  cellpose:
+    model: cpsam               # Cellpose-SAM (v4); cyto3 only exists in Cellpose <=3
+    diameter_um: 30.0
+    nucleus_model: nuclei
+    nucleus_diameter_um: 9.0
+    run_mpp: 0.5              # cellpose runs at 0.5 µm/px (2x faster, diameter ~60 px)
+    flow_threshold: 0.4
+    cellprob_threshold: 0.0
+  dedupe_iou: 0.3
+  min_area_um2: 20.0
+  max_area_um2: 20000.0
+  group_area_um2: 6000.0      # larger objects are flagged as groups/sheets
+  small_area_um2: 60.0        # smaller objects flagged as small (lymphocytes, organisms, debris)
+
+crops:
+  # Stored crops: 96 µm at 336 px (0.2857 µm/px). Encoders centre-crop a smaller FOV (embed.fov_um) at load time,
+  # so FOV can be benchmarked without re-reading slides. Cells are never rescaled to their bbox.
+  fov_um: 96.0
+  out_px: 336
+  group_fov_um: 192.0         # additional low-mag context crop for groups/sheets
+  jpeg_quality: 92
+  shard_size: 5000
+  save_mask: true
+  max_small_per_slide: null   # e.g. 50000: cap is_small objects (inflammatory cells/debris) per slide; null = keep all
+
+morph:
+  enabled: true
+
+encoders:
+  # Candidate encoders for the benchmark; see cytocluster/encoders/registry.py
+  benchmark: [cytofm, uni2h, virchow2, conch, phikon_v2, dinov2_l, resnet50]   # h_optimus_0: no licence yet
+  default: cytofm
+  pooling: [cls, mean, cls_mean, last4]
+  tta: rot4                   # none | rot4 | rot4flip
+
+embed:
+  encoder: cytofm
+  name: null                  # output folder under outputs/embed (default: <encoder> or <encoder>-adapted).
+                              # "a+b" (e.g. cytofm+uni2h) = per-encoder L2-normalised concatenation of existing folders
+  checkpoint: null            # path to an SSL-adapted backbone (overrides the encoder's base weights)
+  pooling: cls_mean
+  fov_um: 64.0                # physical FOV fed to the encoder (centre-cropped from the stored crop)
+  batch_size: 256
+  fp16: true
+  chunk_cells: 50000          # per-slide checkpoint size: preempted/timed-out embed jobs resume from the last chunk
+
+bench:
+  fovs_um: [48.0, 64.0, 96.0]
+  knn_k: [10, 20, 100, 200]
+  knn_t: 0.07
+  cluster_k: [8, 16, 32]
+  label_sets: [geojson, sipakmed, herlev, riva]
+  public_per_class: 400       # max public crops per class used in the benchmark
+
+ssl:
+  init: cytofm
+  out_dim: 8192
+  patch_out_dim: 8192
+  global_crop_px: 224
+  local_crop_px: 96
+  global_scale: [0.4, 1.0]    # cell-centred: keep the cell in view
+  local_scale: [0.08, 0.4]
+  n_local: 8
+  mim_ratio: [0.1, 0.5]
+  lr: 5.0e-5                  # continued pretraining -> small LR
+  min_lr: 1.0e-6
+  weight_decay: [0.04, 0.2]
+  warmup_steps: 2000
+  total_steps: 60000
+  batch_size: 128
+  teacher_momentum: [0.996, 1.0]
+  teacher_temp: 0.07          # CytoFM finished its 0.04->0.07 warm-up; continue at 0.07
+  student_temp: 0.1
+  koleo_weight: 0.1
+  freeze_last_layer_steps: 1000
+  layer_decay: 0.75
+  eval_every: 2000
+  ckpt_every: 1000
+  early_stop_patience: 5
+  curated_size: 2000000       # cells selected by balanced hierarchical k-means for SSL
+  curate_pool: 8000000        # slide-balanced cells (embeddings loaded) that curation selects from
+
+batch:
+  method: auto                # auto | none | center | harmony
+  key: scan_batch             # slide_uid | scan_batch (= Aperio scanner x scan profile)
+  pca_dim: 128
+
+cluster:
+  subsample: 1000000          # cells clustered directly (the rest are kNN-assigned), split across compartments
+  stratify_by: slide_uid      # equal share per slide (water-filling), so cell-dense / bloody slides cannot dominate
+  max_per_slide: null         # optional hard cap per slide
+  compartments: true          # cluster cell-sized objects (E..) and small objects (S..: detect.is_small) separately
+  small_frac: 0.3             # share of the subsample given to the small-object compartment
+  compartment_min_cells: 2000 # fewer cells in either compartment -> one compartment (ids C..)
+  l1_method: leiden           # leiden | kmeans
+  l1_k: 40
+  l1_resolution: 0.3
+  leiden_iterations: 2         # igraph Leiden refinement passes (-1 = until stable; much slower)
+  knn: 30
+  l2_resolutions: [0.05, 0.1, 0.2, 0.4, 0.6, 0.8, 1.0, 1.5, 2.0]
+  l2_min_cells: 200
+  bootstrap: 10
+  bootstrap_frac: 0.8
+  min_cluster_size: 30
+  stability_target: 0.75      # L2: finest resolution with bootstrap ARI >= target is kept (stable=True)
+  stability_floor: 0.5        # else coarsest near-best resolution if its ARI >= floor (stable=False review split)
+  backend: auto               # auto | cpu | gpu (RAPIDS)
+
+rare:
+  methods: [knn_dist, lof, iforest, morph]
+  knn: 20
+  top_frac: 0.002
+  min_l1_size: 200
+  ref_max: 1000000            # larger L1 clusters / the global score: scored against a random reference sample
+
+atypia:
+  public: [herlev, sipakmed, riva]  # offered to the probe; kept only if leave-one-slide-out AUROC improves
+  n_background: 6000          # slide-balanced random detected objects: negatives of the cell gate (RBCs, leukocytes...)
+  gate_keep: 0.95             # gate threshold keeps this share of out-of-fold abnormal cells; full weight above it
+  C_grid: [0.0001, 0.001, 0.01, 0.1]
+  top_per_slide: 50           # review: highest-atypia cells of every slide added to the candidate list
+
+review:
+  host: 127.0.0.1
+  port: 8765
+  exemplars_typical: 12
+  exemplars_boundary: 6
+  purity_sample: 30          # uniform random cells per cluster (unbiased purity estimate)
+  purity_accept_lower: 0.80   # accept cluster label if Wilson 95% lower bound >= 0.80 (i.e. >=29/30 agree)
+  purity_reject_upper: 0.60   # propose split if upper bound < 0.60; otherwise sample another batch
+  db: null                    # default: <outputs>/review/review.sqlite (per variant)
+  n_rare: 2000                # outlier quota of the individual-cell candidate list (+ atypia.top_per_slide per slide)
+  heldout_n: 300              # uniformly random cells labelled blind (Held-out tab); never trained on
+  candidates:                 # candidate-list clean-up (review-build)
+    oversample: 4             # each source draws 4x its quota, then filters/de-duplicates back down
+    dedupe_um: 48             # drop a candidate within 48 um (one crop FOV) of a better-ranked one on the same slide
+    min_lum_p95: 100          # drop outliers whose crop has no bright glass (95th pct grey < 100: vignetting/dark tiles)
+    diversity_groups: 200     # outliers taken round-robin over 200 k-means groups of the embedding (0 = rank order)
+    io_workers: 8             # threads reading crops for the brightness check
+  map:                        # Map tab (review-map): UMAP of the batch-corrected embeddings
+    n_random: 150000          # slide-balanced random cells added to the bundle's non-held-out cells
+    min_per_l2: 300           # every L2 cluster gets at least this many points
+    n_neighbors: 30
+    min_dist: 0.1
+    three_d: true             # also a 3-D UMAP of the same cells (2D/3D toggle); review-map --only-3d adds it later
+    seed: null                # null = parallel UMAP (not bit-reproducible); an int makes it deterministic but slow
+  mask_dilate_um: 1.0         # "cell only" crops: the detection polygon grown by this much so the membrane stays in
+
+active:                       # "Label next" queue in the review app (src/cytocluster/review/active.py)
+  pool_size: 200000           # cells the queue chooses from: every shown cell + half L2-stratified + half random
+  morph_weight: 0.5           # weight of the robust-z morphometric block next to the unit-norm embedding
+  density_k: 20               # typicality = mean cosine similarity to the 20 nearest pool neighbours
+  batch: 24                   # cells per queue batch
+  cold_start: 40              # TypiClust (typical, uncovered) picks until 40 training labels exist
+  shares: [0.5, 0.25, 0.25]   # then: uncertain (Cluster-Margin) / likely rare class / unexplored (k-center)
+  min_typ_pct: 10             # uncertain + unexplored picks skip the sparsest 10% (isolated junk)
+  C: 1.0                      # logistic probe regularisation
+  artifact_label: debris_artifact
+  artifact_hide_sim: 0.55     # cells with cosine >= 0.55 to a cell labelled with a skip class are hidden on the
+                              # Candidates tab and never queued
+                              # (recalibrate on your own data)
+  artifact_hide_p: 0.5        # ...and, once artifact_probe_min skip-class labels exist, cells with P(skip classes) >= this
+  artifact_probe_min: 10
+  skip_labels: [debris_artifact, rbc]  # non-diagnostic classes: never queued, nor are their look-alikes or clusters
+                              # marked Debris/artifact (junk) or labelled with one of these in the L1/L2 tabs
+
+propagate:                  # labels for every cell (`cytocluster propagate`, or "Update labels for all cells" in the app)
+  per_cluster: 200            # random cells of each accepted/junk cluster used as training examples of its label
+  cell_weight: 5.0            # weight of an individually reviewed cell relative to one cluster sample
+  C: 1.0                      # inverse L2 strength of the logistic regression
+  min_confidence: 0.6         # cells outside labelled clusters stay unlabelled below this model probability
+  suspect_p: 0.9              # flag cells of a labelled cluster that the model puts in another class this confidently
+  check_per_slide: 20         # flagged cells per slide listed for re-review
+  chunk: 1000000              # cells per prediction chunk (the embedding matrix stays memory-mapped)
+  job: {cpus: 8, mem: 64G, time: "2:00:00"}   # resources of the job the review app submits
+
+naming:
+  conch_prompts: configs/taxonomy.yaml
+  min_auroc: 0.7             # suggestions are dropped from the review app unless P(abnormal classes) separates
+                              # abnormal from benign proxy-labelled cells at least this well (naming/validation.json)
+  max_validation_cells: 5000
